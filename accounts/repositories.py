@@ -90,6 +90,7 @@ def get_latest_password_reset(email):
     return password_reset_collection.find_one(
         {
             "email": email.lower().strip(),
+            "otp_verified": False,
             "used": False
         },
         sort=[
@@ -97,18 +98,17 @@ def get_latest_password_reset(email):
         ]
     )
 
-
 def mark_otp_verified(
     reset_id,
     reset_token_hash,
     reset_token_expires_at
 ):
 
-    from bson import ObjectId
-
-    password_reset_collection.update_one(
+    result = password_reset_collection.update_one(
         {
-            "_id": ObjectId(reset_id)
+            "_id": ObjectId(reset_id),
+            "otp_verified": False,
+            "used": False
         },
         {
             "$set": {
@@ -118,6 +118,8 @@ def mark_otp_verified(
             }
         }
     )
+
+    return result.modified_count > 0
 
 
 def get_password_reset_by_token(

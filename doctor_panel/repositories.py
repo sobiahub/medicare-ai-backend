@@ -1,729 +1,541 @@
-from datetime import datetime, timezone, date
-
-from config.database import db
+from datetime import datetime, date, timezone, timedelta
+import re
 from bson import ObjectId
-
-users_collection = db["users"]
-appointments_collection = db["appointments"]
-medical_records_collection = db["medical_records"]
-
-def get_doctor_dashboard_data(doctor_id):
-    appointments_collection = db["appointments"]
-
-    doctor_id = str(doctor_id)
-    today = date.today().isoformat()
+from bson.errors import InvalidId
+from config.database import db
 
 
-    now = datetime.now(timezone.utc)
+users = db["users"]
+appointments = db["appointments"]
+medical_records = db["medical_records"]
+schedules = db["doctor_schedules"]
+availability_exceptions = db["doctor_availability_exceptions"]
+notifications = db["notifications"]
+whatsapp_actions = db["doctor_whatsapp_actions"]
+whatsapp_messages = db["doctor_whatsapp_messages"]
 
-    month_start = datetime(
-        now.year,
-        now.month,
-        1
-    )
 
-    doctor_appointments = list(
-        appointments_collection.find(
-            {
-                "doctor_id": doctor_id
-            }
-        ).sort(
-            [
-                ("appointment_date", 1),
-                ("appointment_time", 1)
-            ]
-        )
-    )
+def oid(value):
+    try:
+        return ObjectId(str(value))
+    except (InvalidId, TypeError):
+        return None
 
-    today_appointments = [
-        appointment
-        for appointment in doctor_appointments
-        if str(appointment.get("appointment_date", "")) == today
-    ]
 
-    pending_appointments = [
-        appointment
-        for appointment in doctor_appointments
-        if appointment.get("status", "").lower() == "pending"
-    ]
+def iso(value):
+    return value.isoformat() if hasattr(value, "isoformat") else value
 
-    completed_today = [
-        appointment
-        for appointment in today_appointments
-        if appointment.get("status", "").lower() == "completed"
-    ]
 
-    monthly_patients = set()
+def doctor_user(doctor_id):
+    object_id = oid(doctor_id)
+    if not object_id:
+        return None
+    return users.find_one({"_id": object_id, "role": "doctor"})
 
-    for appointment in doctor_appointments:
-        created_at = appointment.get("created_at")
 
-        if created_at and isinstance(created_at, datetime):
-            if created_at >= month_start:
-                patient_id = appointment.get("patient_id")
+def appointment_query(doctor_id, appointment_id=None):
+    query = {"doctor_id": str(doctor_id)}
+    if appointment_id is not None:
+        object_id = oid(appointment_id)
+        if not object_id:
+            return None
+        query["_id"] = object_id
+    return query
 
-                if patient_id:
-                    monthly_patients.add(
-                        str(patient_id)
-                    )
 
-        elif str(appointment.get("appointment_date", "")).startswith(
-            now.strftime("%Y-%m")
-        ):
-            patient_id = appointment.get("patient_id")
-
-            if patient_id:
-                monthly_patients.add(
-                    str(patient_id)
-                )
-
-    recent_patients = []
-    patient_ids = set()
-
-    for appointment in reversed(doctor_appointments):
-
-        patient_id = appointment.get("patient_id")
-
-        if not patient_id:
-            continue
-
-        patient_id = str(patient_id)
-
-        if patient_id in patient_ids:
-            continue
-
-        patient_ids.add(patient_id)
-
-        recent_patients.append({
-            "patient_id": patient_id,
-            "patient_name": appointment.get(
-                "patient_name",
-                ""
-            ),
-            "patient_email": appointment.get(
-                "patient_email",
-                ""
-            ),
-            "appointment_date": appointment.get(
-                "appointment_date",
-                ""
-            ),
-            "appointment_time": appointment.get(
-                "appointment_time",
-                ""
-            ),
-            "status": appointment.get(
-                "status",
-                ""
-            )
-        })
-
-        if len(recent_patients) == 5:
-            break
-
+def serialize_appointment(doc):
+    if not doc:
+        return None
     return {
-        "today_appointments": today_appointments,
-        "today_schedule": today_appointments,
-        "total_patients": len(monthly_patients),
-        "pending_requests": len(pending_appointments),
-        "completed_today": len(completed_today),
-        "recent_patients": recent_patients
+        "id": str(doc["_id"]),
+        "patient_id": str(doc.get("patient_id", "")),
+        "patient_name": doc.get("patient_name", ""),
+        "patient_email": doc.get("patient_email", ""),
+        "patient_phone": doc.get("patient_phone", ""),
+        "doctor_id": str(doc.get("doctor_id", "")),
+        "doctor_name": doc.get("doctor_name", ""),
+        "department": doc.get("department", ""),
+        "specialization": doc.get("specialization", ""),
+        "appointment_date": doc.get("appointment_date", ""),
+        "appointment_time": doc.get("appointment_time", ""),
+        "appointment_type": doc.get("appointment_type", "General Consultation"),
+        "reason": doc.get("reason", ""),
+        "notes": doc.get("notes", ""),
+        "status": doc.get("status", "pending"),
+        "created_at": iso(doc.get("created_at")),
+        "updated_at": iso(doc.get("updated_at")),
     }
 
 
-
-
-
-def get_doctor_appointments(
-    doctor_id,
-    search=None,
-    status_filter=None,
-    appointment_date=None
-):
-    from config.database import db
-
-    appointments_collection = db["appointments"]
-
-    query = {
-        "doctor_id": str(doctor_id)
+def get_dashboard(doctor_id):
+    docs = list(appointments.find({"doctor_id": str(doctor_id)}).sort(
+        [("appointment_date", 1), ("appointment_time", 1)]
+    ))
+    today = date.today().isoformat()
+    today_docs = [d for d in docs if str(d.get("appointment_date", ""))[:10] == today]
+    unique_patients = {str(d.get("patient_id")) for d in docs if d.get("patient_id")}
+    recent = []
+    seen = set()
+    for doc in sorted(docs, key=lambda x: (str(x.get("appointment_date", "")), str(x.get("appointment_time", ""))), reverse=True):
+        pid = str(doc.get("patient_id", ""))
+        if not pid or pid in seen:
+            continue
+        seen.add(pid)
+        recent.append({
+            "patient_id": pid,
+            "patient_name": doc.get("patient_name", ""),
+            "patient_email": doc.get("patient_email", ""),
+            "appointment_date": doc.get("appointment_date", ""),
+            "appointment_time": doc.get("appointment_time", ""),
+            "status": doc.get("status", "pending"),
+        })
+        if len(recent) == 5:
+            break
+    return {
+        "today_appointments": [serialize_appointment(d) for d in today_docs],
+        "today_schedule": [serialize_appointment(d) for d in today_docs],
+        "total_patients": len(unique_patients),
+        "pending_requests": sum(d.get("status") == "pending" for d in docs),
+        "completed_today": sum(d.get("status") == "completed" for d in today_docs),
+        "recent_patients": recent,
     }
 
+
+def list_appointments(doctor_id, search=None, status_filter=None, appointment_date=None):
+    query = {"doctor_id": str(doctor_id)}
     if status_filter:
-        query["status"] = status_filter.lower()
-
+        query["status"] = status_filter
     if appointment_date:
         query["appointment_date"] = appointment_date
-
-    appointments = list(
-        appointments_collection.find(
-            query
-        ).sort(
-            "appointment_date",
-            1
-        )
-    )
-
+    docs = list(appointments.find(query).sort(
+        [("appointment_date", 1), ("appointment_time", 1)]
+    ))
     if search:
-        search = search.lower()
-
-        appointments = [
-            appointment
-            for appointment in appointments
-            if search in appointment.get(
-                "patient_name",
-                ""
-            ).lower()
-            or search in appointment.get(
-                "patient_email",
-                ""
-            ).lower()
-            or search in appointment.get(
-                "reason",
-                ""
-            ).lower()
-        ]
-
-    return appointments
-
-
-
-
-def get_doctor_appointment_statistics(
-    doctor_id
-):
-
-    from config.database import db
-
-    appointments_collection = db["appointments"]
-
-    appointments = list(
-        appointments_collection.find(
-            {
-                "doctor_id": str(doctor_id)
-            }
-        )
-    )
-
-    total = len(appointments)
-
-    confirmed = sum(
-        1
-        for appointment in appointments
-        if appointment.get("status", "").lower()
-        == "confirmed"
-    )
-
-    pending = sum(
-        1
-        for appointment in appointments
-        if appointment.get("status", "").lower()
-        == "pending"
-    )
-
-    completed = sum(
-        1
-        for appointment in appointments
-        if appointment.get("status", "").lower()
-        == "completed"
-    )
-
-    return {
-        "total": total,
-        "confirmed": confirmed,
-        "pending": pending,
-        "completed": completed
-    }
-
-
-
-def get_doctor_schedule(doctor_id):
-
-    from config.database import db
-
-    schedule_collection = db["doctor_schedules"]
-
-    schedule = schedule_collection.find_one(
-        {
-            "doctor_id": str(doctor_id)
-        }
-    )
-
-    return schedule
-
-
-
-
-def update_doctor_schedule(
-    doctor_id,
-    schedule_data
-):
-
-    from config.database import db
-    from datetime import datetime
-
-    schedule_collection = db["doctor_schedules"]
-
-    schedule_collection.update_one(
-        {
-            "doctor_id": str(doctor_id)
-        },
-        {
-            "$set": {
-                **schedule_data,
-                "doctor_id": str(doctor_id),
-                "updated_at": datetime.utcnow()
-            }
-        },
-        upsert=True
-    )
-
-    return schedule_collection.find_one(
-        {
-            "doctor_id": str(doctor_id)
-        }
-    )
-
-
-
-
-
-def create_default_doctor_schedule(
-    doctor_id
-):
-
-    from config.database import db
-    from datetime import datetime
-
-    schedule_collection = db["doctor_schedules"]
-
-    schedule = {
-        "doctor_id": str(doctor_id),
-
-        "weekly_availability": [
-            {
-                "day": "Monday",
-                "enabled": True,
-                "start_time": "09:00 AM",
-                "end_time": "05:00 PM"
-            },
-            {
-                "day": "Tuesday",
-                "enabled": True,
-                "start_time": "09:00 AM",
-                "end_time": "05:00 PM"
-            },
-            {
-                "day": "Wednesday",
-                "enabled": True,
-                "start_time": "09:00 AM",
-                "end_time": "05:00 PM"
-            },
-            {
-                "day": "Thursday",
-                "enabled": True,
-                "start_time": "09:00 AM",
-                "end_time": "05:00 PM"
-            },
-            {
-                "day": "Friday",
-                "enabled": True,
-                "start_time": "09:00 AM",
-                "end_time": "05:00 PM"
-            },
-            {
-                "day": "Saturday",
-                "enabled": False,
-                "start_time": "",
-                "end_time": ""
-            },
-            {
-                "day": "Sunday",
-                "enabled": False,
-                "start_time": "",
-                "end_time": ""
-            }
-        ],
-
-        "slot_duration": 30,
-
-        "consultation_type": "Online & In-person",
-
-        "break_start": "01:00 PM",
-
-        "break_end": "02:00 PM",
-
-        "max_patients_per_day": 16,
-
-        "created_at": datetime.utcnow(),
-
-        "updated_at": datetime.utcnow()
-    }
-
-    schedule_collection.insert_one(
-        schedule
-    )
-
-    return schedule
-
-
-
-
-def get_doctor_profile(doctor_id):
-
-    return db["users"].find_one(
-        {
-            "_id": ObjectId(doctor_id),
-            "role": "doctor"
-        }
-    )
-
-
-def update_doctor_profile(
-    doctor_id,
-    data
-):
-
-    db["users"].update_one(
-        {
-            "_id": ObjectId(doctor_id),
-            "role": "doctor"
-        },
-        {
-            "$set": data
-        }
-    )
-
-    return get_doctor_profile(
-        doctor_id
-    )
-
-
-
-
-
-# DOCTOR PATIENTS
-# =========================================================
-
-def get_doctor_patient_ids(doctor_id):
-    """
-    Get unique patient IDs who have appointments
-    with this doctor.
-    """
-
-    pipeline = [
-        {
-            "$match": {
-                "doctor_id": str(doctor_id)
-            }
-        },
-        {
-            "$group": {
-                "_id": "$patient_id"
-            }
-        }
-    ]
-
-    result = appointments_collection.aggregate(pipeline)
-
-    return [
-        item["_id"]
-        for item in result
-        if item.get("_id")
-    ]
-
-
-def get_doctor_patients(doctor_id, search=None):
-    """
-    Get all patients who have appointments
-    with the logged-in doctor.
-    """
-
-    patient_ids = get_doctor_patient_ids(doctor_id)
-
-    if not patient_ids:
+        term = search.casefold()
+        docs = [d for d in docs if any(
+            term in str(d.get(field, "")).casefold()
+            for field in ("patient_name", "patient_email", "reason", "patient_phone")
+        )]
+    counts = {s: 0 for s in ("pending", "confirmed", "completed", "cancelled")}
+    total = 0
+    for d in appointments.find({"doctor_id": str(doctor_id)}, {"status": 1}):
+        total += 1
+        key = str(d.get("status", "pending")).lower()
+        if key in counts:
+            counts[key] += 1
+    return {"statistics": {"total": total, **counts}, "appointments": [serialize_appointment(d) for d in docs]}
+
+
+def get_appointment(doctor_id, appointment_id):
+    query = appointment_query(doctor_id, appointment_id)
+    return serialize_appointment(appointments.find_one(query)) if query else None
+
+
+def update_appointment(doctor_id, appointment_id, data):
+    query = appointment_query(doctor_id, appointment_id)
+    if not query:
+        return None
+    data = dict(data)
+    data["updated_at"] = datetime.utcnow()
+    result = appointments.update_one(query, {"$set": data})
+    if not result.matched_count:
+        return None
+    return serialize_appointment(appointments.find_one(query))
+
+
+def patient_ids_for_doctor(doctor_id):
+    return list(appointments.distinct("patient_id", {
+        "doctor_id": str(doctor_id), "patient_id": {"$exists": True, "$ne": ""}
+    }))
+
+
+def get_patients(doctor_id, search=None):
+    ids = [oid(x) for x in patient_ids_for_doctor(doctor_id)]
+    ids = [x for x in ids if x]
+    if not ids:
         return []
-
-    query = {
-        "_id": {
-            "$in": patient_ids
-        },
-        "role": "patient"
-    }
-
-    # Search by name or email
+    query = {"_id": {"$in": ids}, "role": "patient"}
     if search:
         query["$or"] = [
-            {
-                "first_name": {
-                    "$regex": search,
-                    "$options": "i"
-                }
-            },
-            {
-                "last_name": {
-                    "$regex": search,
-                    "$options": "i"
-                }
-            },
-            {
-                "email": {
-                    "$regex": search,
-                    "$options": "i"
-                }
-            }
+            {"first_name": {"$regex": re.escape(search), "$options": "i"}},
+            {"last_name": {"$regex": re.escape(search), "$options": "i"}},
+            {"email": {"$regex": re.escape(search), "$options": "i"}},
+            {"phone": {"$regex": re.escape(search), "$options": "i"}},
         ]
-
-    return list(
-        users_collection.find(query).sort(
-            [
-                ("first_name", 1),
-                ("last_name", 1)
-            ]
-        )
-    )
+    return list(users.find(query).sort([("first_name", 1), ("last_name", 1)]))
 
 
-def get_doctor_patient_by_id(doctor_id, patient_id):
-    """
-    Get a specific patient only if that patient
-    has an appointment with this doctor.
-    """
+def patient_has_appointment(doctor_id, patient_id):
+    return bool(appointments.find_one({
+        "doctor_id": str(doctor_id), "patient_id": str(patient_id)
+    }))
 
-    patient = users_collection.find_one({
-        "_id": patient_id,
-        "role": "patient"
-    })
 
-    if not patient:
+def get_patient_for_doctor(doctor_id, patient_id):
+    patient_oid = oid(patient_id)
+    if not patient_oid or not patient_has_appointment(doctor_id, patient_id):
         return None
-
-    appointment = appointments_collection.find_one({
-        "doctor_id": str(doctor_id),
-        "patient_id": str(patient_id)
-    })
-
-    if not appointment:
-        return None
-
-    return patient
+    return users.find_one({"_id": patient_oid, "role": "patient"})
 
 
-def get_doctor_patient_appointments(
-    doctor_id,
-    patient_id
-):
-    """
-    Get appointments between the doctor
-    and a specific patient.
-    """
-
-    return list(
-        appointments_collection.find({
-            "doctor_id": str(doctor_id),
-            "patient_id": str(patient_id)
-        }).sort(
-            [
-                ("appointment_date", -1),
-                ("appointment_time", -1)
-            ]
-        )
-    )
+def patient_appointments(doctor_id, patient_id):
+    return [serialize_appointment(d) for d in appointments.find({
+        "doctor_id": str(doctor_id), "patient_id": str(patient_id)
+    }).sort([("appointment_date", -1), ("appointment_time", -1)])]
 
 
-def get_doctor_patient_count(doctor_id):
-    """
-    Get total unique patients for a doctor.
-    """
-
-    patient_ids = get_doctor_patient_ids(doctor_id)
-
-    return len(patient_ids)
+def patient_records(doctor_id, patient_id):
+    return list(medical_records.find({
+        "doctor_id": str(doctor_id), "patient_id": str(patient_id)
+    }).sort([("date", -1), ("created_at", -1)]))
 
 
-# =========================================================
-# OBJECT ID HELPER
-# =========================================================
-
-def convert_to_object_id(value):
-    """
-    Convert string ID into MongoDB ObjectId.
-    """
-
-    try:
-        return ObjectId(value)
-    except (InvalidId, TypeError):
-        return None
-
-
-
-
-# MEDICAL RECORDS
-# =========================================================
-
-def create_medical_record(record_data):
-    """
-    Create a new medical record.
-    """
-
-    result = medical_records_collection.insert_one(
-        record_data
-    )
-
-    return medical_records_collection.find_one({
-        "_id": result.inserted_id
-    })
-
-
-def get_doctor_medical_records(
-    doctor_id,
-    record_type=None
-):
-    """
-    Get medical records created by the doctor.
-    """
-
-    query = {
-        "doctor_id": str(doctor_id)
+def serialize_patient(doc):
+    return {
+        "id": str(doc["_id"]),
+        "first_name": doc.get("first_name", ""),
+        "last_name": doc.get("last_name", ""),
+        "name": f"{doc.get('first_name', '')} {doc.get('last_name', '')}".strip(),
+        "email": doc.get("email", ""),
+        "phone": doc.get("phone", ""),
+        "gender": doc.get("gender", ""),
+        "date_of_birth": iso(doc.get("date_of_birth")),
+        "is_active": doc.get("is_active", True),
+        "created_at": iso(doc.get("created_at")),
     }
 
+
+def serialize_record(doc):
+    if not doc:
+        return None
+    return {
+        "id": str(doc["_id"]),
+        "patient_id": str(doc.get("patient_id", "")),
+        "patient_name": doc.get("patient_name", ""),
+        "doctor_id": str(doc.get("doctor_id", "")),
+        "doctor_name": doc.get("doctor_name", ""),
+        "type": doc.get("type", ""),
+        "title": doc.get("title", ""),
+        "description": doc.get("description", ""),
+        "department": doc.get("department", ""),
+        "specialization": doc.get("specialization", ""),
+        "date": str(doc.get("date", "")),
+        "status": doc.get("status", "available"),
+        "notes": doc.get("notes", ""),
+        "file_name": doc.get("file_name"),
+        "file_url": doc.get("file_url"),
+        "created_at": iso(doc.get("created_at")),
+        "updated_at": iso(doc.get("updated_at")),
+    }
+
+
+def list_records(doctor_id, record_type=None, patient_id=None):
+    query = {"doctor_id": str(doctor_id)}
     if record_type:
         query["type"] = record_type
-
-    return list(
-        medical_records_collection.find(query).sort(
-            [
-                ("date", -1),
-                ("created_at", -1)
-            ]
-        )
-    )
+    if patient_id:
+        query["patient_id"] = str(patient_id)
+    return [serialize_record(d) for d in medical_records.find(query).sort(
+        [("date", -1), ("created_at", -1)]
+    )]
 
 
-def get_doctor_medical_record_by_id(
-    doctor_id,
-    record_id
-):
-    """
-    Get a specific medical record created by
-    the logged-in doctor.
-    """
-
-    object_id = convert_to_object_id(record_id)
-
-    if not object_id:
-        return None
-
-    return medical_records_collection.find_one({
-        "_id": object_id,
-        "doctor_id": str(doctor_id)
-    })
-
-
-def update_medical_record(
-    doctor_id,
-    record_id,
-    update_data
-):
-    """
-    Update a medical record.
-    """
-
-    object_id = convert_to_object_id(record_id)
-
-    if not object_id:
-        return None
-
-    result = medical_records_collection.update_one(
-        {
-            "_id": object_id,
-            "doctor_id": str(doctor_id)
-        },
-        {
-            "$set": update_data
-        }
-    )
-
-    if result.matched_count == 0:
-        return None
-
-    return medical_records_collection.find_one({
-        "_id": object_id,
-        "doctor_id": str(doctor_id)
-    })
-
-
-def delete_medical_record(
-    doctor_id,
-    record_id
-):
-    """
-    Delete a medical record.
-    """
-
-    object_id = convert_to_object_id(record_id)
-
-    if not object_id:
-        return False
-
-    result = medical_records_collection.delete_one({
-        "_id": object_id,
-        "doctor_id": str(doctor_id)
-    })
-
-    return result.deleted_count > 0
-
-
-# =========================================================
-# PATIENT
-# =========================================================
-
-def get_patient_by_id(patient_id):
-    """
-    Get patient from users collection.
-    """
-
-    object_id = convert_to_object_id(patient_id)
-
-    if not object_id:
-        return None
-
-    return users_collection.find_one({
-        "_id": object_id,
-        "role": "patient"
-    })
-
-
-# =========================================================
-# DOCTOR-PATIENT RELATIONSHIP
-# =========================================================
-
-def doctor_has_patient(
-    doctor_id,
-    patient_id
-):
-    """
-    Check whether the patient has an appointment
-    with the doctor.
-    """
-
-    return appointments_collection.find_one({
+def create_record(doctor_id, doctor, data):
+    patient_id = str(data["patient_id"])
+    patient = get_patient_for_doctor(doctor_id, patient_id)
+    if not patient:
+        raise ValueError("Patient not found or not associated with this doctor.")
+    now = datetime.utcnow()
+    doc = {
+        **data,
+        "patient_id": patient_id,
+        "patient_name": f"{patient.get('first_name', '')} {patient.get('last_name', '')}".strip(),
         "doctor_id": str(doctor_id),
-        "patient_id": str(patient_id)
-    }) is not None
+        "doctor_name": f"{doctor.get('first_name', '')} {doctor.get('last_name', '')}".strip(),
+        "doctor_email": doctor.get("email", ""),
+        "date": str(data["date"]),
+        "created_at": now,
+        "updated_at": now,
+    }
+    doc.pop("patient_id", None)
+    doc["patient_id"] = patient_id
+    result = medical_records.insert_one(doc)
+    return serialize_record(medical_records.find_one({"_id": result.inserted_id}))
 
 
-# =========================================================
-# OBJECT ID
-# =========================================================
-
-def convert_to_object_id(value):
-
-    try:
-        return ObjectId(value)
-
-    except (InvalidId, TypeError):
-
+def get_record(doctor_id, record_id):
+    record_oid = oid(record_id)
+    if not record_oid:
         return None
+    return serialize_record(medical_records.find_one({
+        "_id": record_oid, "doctor_id": str(doctor_id)
+    }))
 
 
-        
+def update_record(doctor_id, record_id, data):
+    record_oid = oid(record_id)
+    if not record_oid:
+        return None
+    updates = dict(data)
+    if "date" in updates:
+        updates["date"] = str(updates["date"])
+    updates["updated_at"] = datetime.utcnow()
+    query = {"_id": record_oid, "doctor_id": str(doctor_id)}
+    result = medical_records.update_one(query, {"$set": updates})
+    return serialize_record(medical_records.find_one(query)) if result.matched_count else None
+
+
+def delete_record(doctor_id, record_id):
+    record_oid = oid(record_id)
+    if not record_oid:
+        return False
+    return medical_records.delete_one({
+        "_id": record_oid, "doctor_id": str(doctor_id)
+    }).deleted_count > 0
+
+
+DEFAULT_WEEK = [
+    {"day": d, "enabled": d not in ("Saturday", "Sunday"),
+     "start_time": "09:00", "end_time": "17:00"}
+    for d in ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+]
+
+
+def get_schedule(doctor_id):
+    doc = schedules.find_one({"doctor_id": str(doctor_id)})
+    if doc:
+        return doc
+    now = datetime.utcnow()
+    doc = {
+        "doctor_id": str(doctor_id),
+        "weekly_availability": DEFAULT_WEEK,
+        "slot_duration": 30,
+        "consultation_type": "Online & In-person",
+        "break_start": "13:00",
+        "break_end": "14:00",
+        "max_patients_per_day": 16,
+        "created_at": now,
+        "updated_at": now,
+    }
+    schedules.update_one({"doctor_id": str(doctor_id)}, {"$setOnInsert": doc}, upsert=True)
+    return schedules.find_one({"doctor_id": str(doctor_id)})
+
+
+def update_schedule(doctor_id, data):
+    get_schedule(doctor_id)
+    data = dict(data)
+    data["updated_at"] = datetime.utcnow()
+    schedules.update_one({"doctor_id": str(doctor_id)}, {"$set": data}, upsert=True)
+    return get_schedule(doctor_id)
+
+
+def list_exceptions(doctor_id, start_date=None, end_date=None):
+    query = {"doctor_id": str(doctor_id)}
+    if start_date or end_date:
+        query["date"] = {}
+        if start_date: query["date"]["$gte"] = start_date
+        if end_date: query["date"]["$lte"] = end_date
+    return list(availability_exceptions.find(query).sort("date", 1))
+
+
+def save_exception(doctor_id, data, source="dashboard"):
+    payload = dict(data)
+    payload["date"] = str(payload["date"])
+    payload["doctor_id"] = str(doctor_id)
+    payload["source"] = source
+    payload["updated_at"] = datetime.utcnow()
+    availability_exceptions.update_one(
+        {"doctor_id": str(doctor_id), "date": payload["date"]},
+        {"$set": payload, "$setOnInsert": {"created_at": datetime.utcnow()}},
+        upsert=True
+    )
+    return availability_exceptions.find_one({
+        "doctor_id": str(doctor_id), "date": payload["date"]
+    })
+
+
+def add_notification(user_id, title, message, notification_type="appointment", metadata=None):
+    # Keep the notification document additive; existing Admin/Patient readers can ignore extra fields.
+    doc = {
+        "user_id": str(user_id),
+        "title": title,
+        "message": message,
+        "type": notification_type,
+        "is_read": False,
+        "metadata": metadata or {},
+        "created_at": datetime.utcnow(),
+    }
+    notifications.insert_one(doc)
+    return doc
+
+
+def create_whatsapp_action(doctor_id, sender, action_type, payload, message_text):
+    now = datetime.utcnow()
+    doc = {
+        "doctor_id": str(doctor_id),
+        "sender": sender,
+        "action_type": action_type,
+        "payload": payload,
+        "message": message_text,
+        "status": "pending",
+        "created_at": now,
+        "expires_at": datetime.utcnow() + timedelta(hours=24),
+    }
+    result = whatsapp_actions.insert_one(doc)
+    doc["_id"] = result.inserted_id
+    return doc
+
+
+def get_whatsapp_action(doctor_id, action_id):
+    action_oid = oid(action_id)
+    if not action_oid:
+        return None
+    return whatsapp_actions.find_one({
+        "_id": action_oid, "doctor_id": str(doctor_id), "status": "pending",
+        "expires_at": {"$gt": datetime.utcnow()}
+    })
+
+
+def finish_whatsapp_action(action_id, status_value):
+    action_oid = oid(action_id)
+    if not action_oid:
+        return
+    whatsapp_actions.update_one(
+        {"_id": action_oid, "status": "pending"},
+        {"$set": {"status": status_value, "resolved_at": datetime.utcnow()}}
+    )
+
+
+def pending_whatsapp_actions(doctor_id):
+    return list(whatsapp_actions.find({
+        "doctor_id": str(doctor_id), "status": "pending",
+        "expires_at": {"$gt": datetime.utcnow()}
+    }).sort("created_at", -1))
+
+
+def save_whatsapp_message(doctor_id, wa_id, text, direction="inbound", metadata=None):
+    whatsapp_messages.insert_one({
+        "doctor_id": str(doctor_id), "wa_id": wa_id, "text": text,
+        "direction": direction, "metadata": metadata or {},
+        "created_at": datetime.utcnow()
+    })
+
+
+def normalize_phone(phone):
+    digits = "".join(ch for ch in str(phone or "") if ch.isdigit())
+    if digits.startswith("00"):
+        digits = digits[2:]
+    if digits.startswith("0"):
+        country_code = str(__import__("os").getenv("WHATSAPP_DEFAULT_COUNTRY_CODE", "92"))
+        digits = country_code + digits[1:]
+    return digits
+
+
+def find_doctor_by_whatsapp(phone):
+    digits = normalize_phone(phone)
+    for user in users.find({"role": "doctor"}):
+        stored = normalize_phone(user.get("phone", ""))
+        if stored and stored == digits:
+            return user
+    return None
+
+
+def get_public_doctors():
+    return list(users.find({
+        "role": "doctor", "status": "active",
+        "is_active": True, "is_verified": True
+    }).sort("created_at", -1))
+
+
+def _parse_clock(value):
+    from datetime import datetime as dt
+    raw = str(value or "").strip().upper()
+    for fmt in ("%H:%M", "%H:%M:%S", "%I:%M %p", "%I:%M:%S %p"):
+        try:
+            return dt.strptime(raw, fmt).time()
+        except ValueError:
+            continue
+    return None
+
+
+def doctor_is_available(doctor_id, appointment_date, appointment_time):
+    """
+    Booking validation helper for the Admin appointment-create service.
+    Returns (bool, reason). Does not create or modify appointments.
+    """
+    try:
+        target_date = date.fromisoformat(str(appointment_date)[:10])
+    except ValueError:
+        return False, "Invalid appointment date."
+
+    target_time = _parse_clock(appointment_time)
+    if not target_time:
+        return False, "Invalid appointment time."
+
+    exception = availability_exceptions.find_one({
+        "doctor_id": str(doctor_id), "date": target_date.isoformat()
+    })
+    if exception and exception.get("type") == "unavailable":
+        return False, exception.get("reason") or "Doctor is unavailable on this date."
+
+    schedule = get_schedule(doctor_id)
+    day_name = target_date.strftime("%A")
+    day_config = next(
+        (d for d in schedule.get("weekly_availability", []) if d.get("day") == day_name),
+        None
+    )
+
+    if exception and exception.get("type") == "available":
+        start = _parse_clock(exception.get("start_time"))
+        end = _parse_clock(exception.get("end_time"))
+    else:
+        if not day_config or not day_config.get("enabled"):
+            return False, "Doctor is not available on this weekday."
+        start = _parse_clock(day_config.get("start_time"))
+        end = _parse_clock(day_config.get("end_time"))
+        if exception and exception.get("type") == "late" and start:
+            from datetime import datetime as dt, timedelta
+            start = (dt.combine(target_date, start) + timedelta(
+                minutes=int(exception.get("delay_minutes", 0))
+            )).time()
+
+    if not start or not end or not (start <= target_time < end):
+        return False, "Requested time is outside the doctor's working hours."
+
+    slot_duration = int(schedule.get("slot_duration", 30))
+    from datetime import datetime as dt, timedelta
+    slot_end = (dt.combine(target_date, target_time) + timedelta(minutes=slot_duration)).time()
+    if slot_end > end:
+        return False, "Appointment slot exceeds the doctor's working hours."
+
+    break_start = _parse_clock(schedule.get("break_start"))
+    break_end = _parse_clock(schedule.get("break_end"))
+    if break_start and break_end and target_time < break_end and slot_end > break_start:
+        return False, "Requested time overlaps the doctor's break."
+
+    daily_count = appointments.count_documents({
+        "doctor_id": str(doctor_id),
+        "appointment_date": target_date.isoformat(),
+        "status": {"$nin": ["cancelled"]}
+    })
+    max_per_day = int(schedule.get("max_patients_per_day", 0) or 0)
+    if max_per_day and daily_count >= max_per_day:
+        return False, "Doctor's daily appointment limit has been reached."
+
+    target_start_minutes = target_time.hour * 60 + target_time.minute
+    target_end_minutes = target_start_minutes + slot_duration
+    same_day = appointments.find({
+        "doctor_id": str(doctor_id),
+        "appointment_date": target_date.isoformat(),
+        "status": {"$nin": ["cancelled"]}
+    }, {"appointment_time": 1})
+    for booked in same_day:
+        booked_time = _parse_clock(booked.get("appointment_time"))
+        if not booked_time:
+            continue
+        booked_start = booked_time.hour * 60 + booked_time.minute
+        booked_end = booked_start + slot_duration
+        if target_start_minutes < booked_end and booked_start < target_end_minutes:
+            return False, "Requested time overlaps an existing appointment."
+
+    return True, ""

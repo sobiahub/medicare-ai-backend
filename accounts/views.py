@@ -4,6 +4,8 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.authentication import JWTAuthentication
 from .authentication import MongoJWTAuthentication
+from rest_framework_simplejwt.tokens import RefreshToken
+from rest_framework_simplejwt.exceptions import TokenError
 
 from .services import (
     register_patient,
@@ -166,6 +168,48 @@ class RefreshTokenView(APIView):
         )
 
 
+
+
+class LogoutView(APIView):
+
+    authentication_classes = [MongoJWTAuthentication]
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+
+        refresh_token = request.data.get("refresh")
+
+        if not refresh_token:
+            return Response(
+                {
+                    "success": False,
+                    "message": "Refresh token is required."
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+        try:
+            token = RefreshToken(refresh_token)
+            token.blacklist()
+
+            return Response(
+                {
+                    "success": True,
+                    "message": "Logout successful."
+                },
+                status=status.HTTP_200_OK
+            )
+
+        except TokenError:
+            return Response(
+                {
+                    "success": False,
+                    "message": "Invalid or expired refresh token."
+                },
+                status=status.HTTP_400_BAD_REQUEST
+            )
+
+            
 
 
 class ProfileView(APIView):

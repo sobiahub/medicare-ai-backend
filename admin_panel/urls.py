@@ -14,6 +14,8 @@ from .views import (
     AdminDashboardStatsView,
     AdminRecentAppointmentsView,
     AdminReportsView,
+    ServiceListCreateView,
+    ServiceDetailView,
 )
 
 
@@ -112,5 +114,17 @@ urlpatterns = [
         name="admin-reports"
     ),
     
+
+    # Services 
+     path(
+        "services/",
+        ServiceListCreateView.as_view(),
+        name="admin-services"
+    ),
+    path(
+        "services/<str:service_id>/",
+        ServiceDetailView.as_view(),
+        name="admin-service-detail"
+    ),
 
 ]

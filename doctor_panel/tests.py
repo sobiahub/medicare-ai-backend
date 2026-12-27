@@ -1,3 +1,1 @@
-from django.test import TestCase
-
-# Create your tests here.
+# Add integration tests against a dedicated test MongoDB before production deployment.

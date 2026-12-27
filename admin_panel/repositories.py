@@ -9,6 +9,7 @@ departments_collection = db["departments"]
 
 appointments_collection = db["appointments"]
 
+notifications_collection = db["notifications"]
 
 # DOCTOR REPOSITORY
 
@@ -924,3 +925,179 @@ def get_appointment_trend(
         current = next_day
 
     return trend
+
+
+
+
+from bson import ObjectId
+from config.database import db
+
+services_collection = db["services"]
+
+
+def create_service(data):
+    result = services_collection.insert_one(data)
+    return services_collection.find_one({"_id": result.inserted_id})
+
+
+def get_all_services(active_only=False, featured_only=False):
+    query = {}
+
+    if active_only:
+        query["status"] = "active"
+
+    if featured_only:
+        query["featured"] = True
+
+    return list(
+        services_collection.find(query).sort("created_at", -1)
+    )
+
+
+def get_service_by_id(service_id):
+    try:
+        if not ObjectId.is_valid(service_id):
+            return None
+
+        return services_collection.find_one({
+            "_id": ObjectId(service_id)
+        })
+
+    except Exception:
+        return None
+
+
+def get_service_by_title(title):
+    return services_collection.find_one({
+        "title": {
+            "$regex": f"^{title}$",
+            "$options": "i"
+        }
+    })
+
+
+def update_service(service_id, data):
+    try:
+        if not ObjectId.is_valid(service_id):
+            return None
+
+        services_collection.update_one(
+            {"_id": ObjectId(service_id)},
+            {"$set": data}
+        )
+
+        return get_service_by_id(service_id)
+
+    except Exception:
+        return None
+
+
+def delete_service(service_id):
+    try:
+        if not ObjectId.is_valid(service_id):
+            return False
+
+        result = services_collection.delete_one({
+            "_id": ObjectId(service_id)
+        })
+
+        return result.deleted_count > 0
+
+    except Exception:
+        return False
+
+
+
+
+
+
+
+# NOTIFICATIONS REPOSITORY
+
+def create_notification(notification_data):
+    result = notifications_collection.insert_one(notification_data)
+
+    return notifications_collection.find_one({
+        "_id": result.inserted_id
+    })
+
+
+def get_user_notifications(recipient_id, limit=50):
+    return list(
+        notifications_collection.find({
+            "recipient_id": str(recipient_id)
+        }).sort(
+            "created_at",
+            -1
+        ).limit(limit)
+    )
+
+
+def get_unread_notification_count(recipient_id):
+    return notifications_collection.count_documents({
+        "recipient_id": str(recipient_id),
+        "is_read": False
+    })
+
+
+def mark_notification_as_read(notification_id, recipient_id):
+    try:
+        if not ObjectId.is_valid(notification_id):
+            return None
+
+        result = notifications_collection.update_one(
+            {
+                "_id": ObjectId(notification_id),
+                "recipient_id": str(recipient_id)
+            },
+            {
+                "$set": {
+                    "is_read": True,
+                    "read_at": datetime.now(timezone.utc)
+                }
+            }
+        )
+
+        if result.matched_count == 0:
+            return None
+
+        return notifications_collection.find_one({
+            "_id": ObjectId(notification_id),
+            "recipient_id": str(recipient_id)
+        })
+
+    except Exception:
+        return None
+
+
+def mark_all_notifications_as_read(recipient_id):
+    result = notifications_collection.update_many(
+        {
+            "recipient_id": str(recipient_id),
+            "is_read": False
+        },
+        {
+            "$set": {
+                "is_read": True,
+                "read_at": datetime.now(timezone.utc)
+            }
+        }
+    )
+
+    return result.modified_count
+
+
+def delete_user_notification(notification_id, recipient_id):
+    try:
+        if not ObjectId.is_valid(notification_id):
+            return False
+
+        result = notifications_collection.delete_one({
+            "_id": ObjectId(notification_id),
+            "recipient_id": str(recipient_id)
+        })
+
+        return result.deleted_count > 0
+
+    except Exception:
+        return False

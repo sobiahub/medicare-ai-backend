@@ -8,6 +8,7 @@ from .views import (
     ForgotPasswordView,
     VerifyOTPView,
     ResetPasswordView,
+    LogoutView
 )
 
 
@@ -54,4 +55,7 @@ urlpatterns = [
         ResetPasswordView.as_view(),
         name="reset-password"
     ),
+
+
+    path('logout/', LogoutView.as_view(), name='logout'),
 ]

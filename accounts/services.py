@@ -5,6 +5,12 @@ from django.contrib.auth.hashers import check_password
 import hashlib
 import secrets
 
+
+
+import logging
+
+logger = logging.getLogger(__name__)
+
 from datetime import timedelta
 from .repositories import (
     create_user,
@@ -123,6 +129,7 @@ def refresh_access_token(refresh_token):
         return None
 
     except Exception:
+        logger.exception("Unexpected error while refreshing access token.")
         return None
 
 
@@ -296,11 +303,14 @@ def verify_password_reset_otp(
         now + timedelta(minutes=15)
     )
 
-    mark_otp_verified(
-        str(reset_request["_id"]),
-        reset_token_hash,
-        reset_token_expires_at
+    updated = mark_otp_verified(
+    str(reset_request["_id"]),
+    reset_token_hash,
+    reset_token_expires_at
     )
+
+    if not updated:
+       return None, "OTP verification failed. Please request a new OTP."
 
     return reset_token, None
 

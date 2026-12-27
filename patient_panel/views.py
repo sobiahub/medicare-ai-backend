@@ -1,753 +1,138 @@
-from rest_framework.views import APIView
-from rest_framework.response import Response
 from rest_framework import status
-
+from rest_framework.response import Response
+from rest_framework.views import APIView
 from accounts.authentication import MongoJWTAuthentication
+from .permissions import IsPatientUser
+from . import services
+from .serializers import AppointmentBookingSerializer,DoctorAvailabilityQuerySerializer,PatientProfileUpdateSerializer,PatientSupportSerializer,PatientChatSerializer
 
-
-from .services import (
-    get_patient_dashboard,
-    get_patient_appointments_data,
-    get_patient_appointment_details,
-    cancel_appointment,
-    ALLOWED_STATUS_FILTERS,
-    get_patient_medical_records_data,
-    get_patient_medical_record_data,
-    get_medical_record_download_data,
-)
-
-from .serializers import MedicalRecordFilterSerializer
+def error(message,code=status.HTTP_400_BAD_REQUEST,errors=None):
+    data={"success":False,"message":message}
+    if errors is not None:data["errors"]=errors
+    return Response(data,status=code)
+def pid(request):return str(request.user.get("_id"))
 
 class PatientDashboardView(APIView):
+    authentication_classes=[MongoJWTAuthentication]; permission_classes=[IsPatientUser]
+    def get(self,request):
+        data=services.dashboard(pid(request))
+        return error("Patient account not found.",status.HTTP_404_NOT_FOUND) if not data else Response({"success":True,"data":data})
 
-    authentication_classes = [
-        MongoJWTAuthentication
-    ]
+class PatientDoctorListView(APIView):
+    authentication_classes=[MongoJWTAuthentication]; permission_classes=[IsPatientUser]
+    def get(self,request):
+        data=services.doctors(); return Response({"success":True,"count":len(data),"doctors":data})
 
-    def get(self, request):
+class PatientDoctorDetailView(APIView):
+    authentication_classes=[MongoJWTAuthentication]; permission_classes=[IsPatientUser]
+    def get(self,request,doctor_id):
+        data=services.doctor_detail(doctor_id)
+        return error("Doctor not found or not accepting appointments.",status.HTTP_404_NOT_FOUND) if not data else Response({"success":True,"doctor":data})
 
-        try:
-
-            # Get authenticated user
-            user = request.user
-
-            if not user:
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Authentication required."
-                    },
-                    status=status.HTTP_401_UNAUTHORIZED
-                )
-
-            # Get patient ID
-
-            patient_id = user.get(
-                "_id",
-                user.get("id")
-            )
-
-            if not patient_id:
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Patient ID not found."
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-           # Make sure user is patient
-
-            role = user.get("role")
-
-            if role != "patient":
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Only patients can access this dashboard."
-                    },
-                    status=status.HTTP_403_FORBIDDEN
-                )
-
-            # Get dashboard data
-
-            data = get_patient_dashboard(
-                patient_id
-            )
-
-            if not data:
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Patient not found."
-                    },
-                    status=status.HTTP_404_NOT_FOUND
-                )
-
-            # Success response
-
-            return Response(
-                {
-                    "success": True,
-                    "message": "Patient dashboard data fetched successfully.",
-                    "data": data
-                },
-                status=status.HTTP_200_OK
-            )
-
-        except Exception as e:
-
-            return Response(
-                {
-                    "success": False,
-                    "message": "Unable to fetch patient dashboard.",
-                    "error": str(e)
-                },
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
-
-
-
-
-
+class PatientDoctorAvailabilityView(APIView):
+    authentication_classes=[MongoJWTAuthentication]; permission_classes=[IsPatientUser]
+    def get(self,request,doctor_id):
+        s=DoctorAvailabilityQuerySerializer(data=request.query_params)
+        if not s.is_valid():return error("A valid date is required (YYYY-MM-DD).",errors=s.errors)
+        day=s.validated_data["date"]
+        try:slots=services.available_slots(doctor_id,day)
+        except ValueError as e:return error(str(e),status.HTTP_404_NOT_FOUND)
+        from doctor_panel.repositories import get_schedule
+        schedule=get_schedule(doctor_id)
+        return Response({"success":True,"doctor_id":doctor_id,"date":day.isoformat(),"slot_duration":schedule.get("slot_duration",30),"available_slots":slots,"count":len(slots)})
 
 class PatientAppointmentsView(APIView):
-
-    authentication_classes = [
-        MongoJWTAuthentication
-    ]
-
-    def get(self, request):
-
-        try:
-
-            # Authenticated user
-
-            user = request.user
-
-            if not user:
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Authentication required."
-                    },
-                    status=status.HTTP_401_UNAUTHORIZED
-                )
-
-            # Check patient role
-
-            if user.get("role") != "patient":
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": (
-                            "Only patients can access "
-                            "their appointments."
-                        )
-                    },
-                    status=status.HTTP_403_FORBIDDEN
-                )
-
-            # Get patient ID
-
-            patient_id = user.get(
-                "_id",
-                user.get("id")
-            )
-
-            if not patient_id:
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Patient ID not found."
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-            # Status filter
-
-            status_filter = request.query_params.get(
-                "status"
-            )
-
-            if status_filter:
-
-                status_filter = status_filter.lower()
-
-                if status_filter not in ALLOWED_STATUS_FILTERS:
-
-                    return Response(
-                        {
-                            "success": False,
-                            "message": (
-                                "Invalid appointment status."
-                            ),
-                            "allowed_statuses": [
-                                "upcoming",
-                                "pending",
-                                "confirmed",
-                                "completed",
-                                "cancelled"
-                            ]
-                        },
-                        status=status.HTTP_400_BAD_REQUEST
-                    )
-
-            # Get appointments
-
-            data = get_patient_appointments_data(
-                patient_id,
-                status_filter
-            )
-
-            # Response
-            return Response(
-                {
-                    "success": True,
-                    "message": (
-                        "Appointments fetched successfully."
-                    ),
-                    "data": data
-                },
-                status=status.HTTP_200_OK
-            )
-
-        except Exception as e:
-
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "Unable to fetch appointments."
-                    ),
-                    "error": str(e)
-                },
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
+    authentication_classes=[MongoJWTAuthentication]; permission_classes=[IsPatientUser]
+    def get(self,request):
+        sf=(request.query_params.get("status") or "").strip().lower() or None
+        period=(request.query_params.get("period") or "").strip().lower() or None
+        if sf == "upcoming":
+            period = period or "upcoming"
+            sf = None
+        if sf not in (None,"pending","confirmed","completed","cancelled"):return error("Invalid appointment status filter.")
+        if period not in (None,"upcoming","past"):return error("Period must be 'upcoming' or 'past'.")
+        return Response({"success":True,"data":services.appointments_list(pid(request),sf,period)})
+    def post(self,request):
+        s=AppointmentBookingSerializer(data=request.data)
+        if not s.is_valid():return error("Invalid appointment details.",errors=s.errors)
+        try:data=services.book_appointment(pid(request),s.validated_data)
+        except ValueError as e:return error(str(e))
+        return Response({"success":True,"message":"Appointment request submitted successfully.","appointment":data},status=status.HTTP_201_CREATED)
 
 class PatientAppointmentDetailView(APIView):
-
-    authentication_classes = [
-        MongoJWTAuthentication
-    ]
-
-    def get(
-        self,
-        request,
-        appointment_id
-    ):
-
-        try:
-
-            user = request.user
-
-            if not user:
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Authentication required."
-                    },
-                    status=status.HTTP_401_UNAUTHORIZED
-                )
-
-            if user.get("role") != "patient":
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": (
-                            "Only patients can access "
-                            "appointment details."
-                        )
-                    },
-                    status=status.HTTP_403_FORBIDDEN
-                )
-
-            patient_id = user.get(
-                "_id",
-                user.get("id")
-            )
-
-            if not patient_id:
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Patient ID not found."
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-            appointment = get_patient_appointment_details(
-                patient_id,
-                appointment_id
-            )
-
-            if not appointment:
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Appointment not found."
-                    },
-                    status=status.HTTP_404_NOT_FOUND
-                )
-
-            return Response(
-                {
-                    "success": True,
-                    "message": (
-                        "Appointment fetched successfully."
-                    ),
-                    "data": appointment
-                },
-                status=status.HTTP_200_OK
-            )
-
-        except Exception as e:
-
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "Unable to fetch appointment."
-                    ),
-                    "error": str(e)
-                },
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
+    authentication_classes=[MongoJWTAuthentication]; permission_classes=[IsPatientUser]
+    def get(self,request,appointment_id):
+        data=services.appointment_detail(pid(request),appointment_id)
+        return error("Appointment not found.",status.HTTP_404_NOT_FOUND) if not data else Response({"success":True,"data":data,"appointment":data})
 
 class CancelPatientAppointmentView(APIView):
-
-    authentication_classes = [
-        MongoJWTAuthentication
-    ]
-
-    def patch(
-        self,
-        request,
-        appointment_id
-    ):
-
-        try:
-
-            user = request.user
-
-            if not user:
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Authentication required."
-                    },
-                    status=status.HTTP_401_UNAUTHORIZED
-                )
-
-            if user.get("role") != "patient":
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": (
-                            "Only patients can cancel "
-                            "their appointments."
-                        )
-                    },
-                    status=status.HTTP_403_FORBIDDEN
-                )
-
-            patient_id = user.get(
-                "_id",
-                user.get("id")
-            )
-
-            if not patient_id:
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Patient ID not found."
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-            result = cancel_appointment(
-                patient_id,
-                appointment_id
-            )
-
-            if not result["success"]:
-
-                return Response(
-                    result,
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-            return Response(
-                result,
-                status=status.HTTP_200_OK
-            )
-
-        except Exception as e:
-
-            return Response(
-                {
-                    "success": False,
-                    "message": (
-                        "Unable to cancel appointment."
-                    ),
-                    "error": str(e)
-                },
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
-
-
-
-
-# =========================================================
-# MEDICAL RECORDS LIST
-# =========================================================
+    authentication_classes=[MongoJWTAuthentication]; permission_classes=[IsPatientUser]
+    def patch(self,request,appointment_id):
+        try:data=services.cancel_patient_appointment(pid(request),appointment_id)
+        except ValueError as e:return error(str(e))
+        return Response({"success":True,"message":"Appointment cancelled successfully.","appointment":data})
 
 class PatientMedicalRecordsView(APIView):
-
-    authentication_classes = [
-        MongoJWTAuthentication
-    ]
-
-    def get(self, request):
-
-        try:
-
-            user = request.user
-
-            # ---------------------------------------------
-            # Check authentication
-            # ---------------------------------------------
-
-            if not user:
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Authentication required."
-                    },
-                    status=status.HTTP_401_UNAUTHORIZED
-                )
-
-            # ---------------------------------------------
-            # Check patient role
-            # ---------------------------------------------
-
-            if user.get("role") != "patient":
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Only patients can access medical records."
-                    },
-                    status=status.HTTP_403_FORBIDDEN
-                )
-
-            # ---------------------------------------------
-            # Get patient ID
-            # ---------------------------------------------
-
-            patient_id = user.get(
-                "_id",
-                user.get("id")
-            )
-
-            if not patient_id:
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Patient ID not found."
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-            # ---------------------------------------------
-            # Get filter
-            # ---------------------------------------------
-
-            record_type = request.query_params.get("type")
-
-            # ---------------------------------------------
-            # Validate filter
-            # ---------------------------------------------
-
-            filter_serializer = MedicalRecordFilterSerializer(
-                data={
-                    "type": record_type
-                }
-                if record_type
-                else {}
-            )
-
-            if not filter_serializer.is_valid():
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Invalid record type.",
-                        "errors": filter_serializer.errors
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-            record_type = filter_serializer.validated_data.get(
-                "type"
-            )
-
-            # ---------------------------------------------
-            # Get records
-            # ---------------------------------------------
-
-            data = get_patient_medical_records_data(
-                patient_id,
-                record_type=record_type
-            )
-
-            return Response(
-                {
-                    "success": True,
-                    "message": "Medical records fetched successfully.",
-                    "data": data
-                },
-                status=status.HTTP_200_OK
-            )
-
-        except Exception as e:
-
-            return Response(
-                {
-                    "success": False,
-                    "message": "Unable to fetch medical records.",
-                    "error": str(e)
-                },
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
-
-# =========================================================
-# SINGLE MEDICAL RECORD
-# =========================================================
+    authentication_classes=[MongoJWTAuthentication]; permission_classes=[IsPatientUser]
+    def get(self,request):
+        kind=(request.query_params.get("type") or "").strip().lower() or None
+        if kind not in (None,"consultation","lab_report","prescription"):return error("Invalid record type. Allowed: consultation, lab_report, prescription.")
+        return Response({"success":True,"data":services.medical_records(pid(request),kind)})
 
 class PatientMedicalRecordDetailView(APIView):
-
-    authentication_classes = [
-        MongoJWTAuthentication
-    ]
-
-    def get(self, request, record_id):
-
-        try:
-
-            user = request.user
-
-            # ---------------------------------------------
-            # Check authentication
-            # ---------------------------------------------
-
-            if not user:
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Authentication required."
-                    },
-                    status=status.HTTP_401_UNAUTHORIZED
-                )
-
-            # ---------------------------------------------
-            # Check patient role
-            # ---------------------------------------------
-
-            if user.get("role") != "patient":
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Only patients can access medical records."
-                    },
-                    status=status.HTTP_403_FORBIDDEN
-                )
-
-            # ---------------------------------------------
-            # Get patient ID
-            # ---------------------------------------------
-
-            patient_id = user.get(
-                "_id",
-                user.get("id")
-            )
-
-            if not patient_id:
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Patient ID not found."
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-            # ---------------------------------------------
-            # Get record
-            # ---------------------------------------------
-
-            record = get_patient_medical_record_data(
-                patient_id,
-                record_id
-            )
-
-            if not record:
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Medical record not found."
-                    },
-                    status=status.HTTP_404_NOT_FOUND
-                )
-
-            return Response(
-                {
-                    "success": True,
-                    "message": "Medical record fetched successfully.",
-                    "data": record
-                },
-                status=status.HTTP_200_OK
-            )
-
-        except Exception as e:
-
-            return Response(
-                {
-                    "success": False,
-                    "message": "Unable to fetch medical record.",
-                    "error": str(e)
-                },
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
-
-
-# =========================================================
-# DOWNLOAD MEDICAL RECORD
-# =========================================================
+    authentication_classes=[MongoJWTAuthentication]; permission_classes=[IsPatientUser]
+    def get(self,request,record_id):
+        data=services.medical_record(pid(request),record_id)
+        return error("Medical record not found.",status.HTTP_404_NOT_FOUND) if not data else Response({"success":True,"data":data,"record":data})
 
 class PatientMedicalRecordDownloadView(APIView):
+    authentication_classes=[MongoJWTAuthentication]; permission_classes=[IsPatientUser]
+    def get(self,request,record_id):
+        data=services.medical_record(pid(request),record_id)
+        if not data:return error("Medical record not found.",status.HTTP_404_NOT_FOUND)
+        if not data.get("file_url"):return error("No file is attached to this medical record.",status.HTTP_404_NOT_FOUND)
+        return Response({"success":True,"data":{"id":data["id"],"file_name":data.get("file_name"),"file_url":data.get("file_url")}})
 
-    authentication_classes = [
-        MongoJWTAuthentication
-    ]
+class PatientProfileView(APIView):
+    authentication_classes=[MongoJWTAuthentication]; permission_classes=[IsPatientUser]
+    def get(self,request):
+        data=services.profile(pid(request))
+        return error("Patient profile not found.",status.HTTP_404_NOT_FOUND) if not data else Response({"success":True,"profile":data})
+    def patch(self,request):
+        s=PatientProfileUpdateSerializer(data=request.data,partial=True)
+        if not s.is_valid():return error("Invalid profile details.",errors=s.errors)
+        if not s.validated_data:return error("No profile fields were provided.")
+        try:data=services.update_profile(pid(request),s.validated_data)
+        except ValueError as e:return error(str(e))
+        return Response({"success":True,"message":"Profile updated successfully.","profile":data})
 
-    def get(self, request, record_id):
+class PatientSupportView(APIView):
+    authentication_classes=[MongoJWTAuthentication]; permission_classes=[IsPatientUser]
+    def get(self,request):
+        data=services.support_list(pid(request)); return Response({"success":True,"count":len(data),"requests":data})
+    def post(self,request):
+        s=PatientSupportSerializer(data=request.data)
+        if not s.is_valid():return error("Invalid support request.",errors=s.errors)
+        try:data=services.submit_support(pid(request),s.validated_data)
+        except ValueError as e:return error(str(e),status.HTTP_404_NOT_FOUND)
+        return Response({"success":True,"message":"Your support request has been submitted.","request":data},status=status.HTTP_201_CREATED)
 
-        try:
+class PatientChatView(APIView):
+    authentication_classes=[MongoJWTAuthentication]; permission_classes=[IsPatientUser]
+    def post(self,request):
+        s=PatientChatSerializer(data=request.data)
+        if not s.is_valid():return error("Invalid chat message.",errors=s.errors)
+        try:data=services.chat(pid(request),s.validated_data["message"],s.validated_data.get("conversation_id") or None)
+        except ValueError as e:return error(str(e),status.HTTP_404_NOT_FOUND)
+        return Response({"success":True,**data})
 
-            user = request.user
+class PatientChatConversationsView(APIView):
+    authentication_classes=[MongoJWTAuthentication]; permission_classes=[IsPatientUser]
+    def get(self,request):
+        data=services.chat_conversations(pid(request)); return Response({"success":True,"count":len(data),"conversations":data})
 
-            # ---------------------------------------------
-            # Check authentication
-            # ---------------------------------------------
-
-            if not user:
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Authentication required."
-                    },
-                    status=status.HTTP_401_UNAUTHORIZED
-                )
-
-            # ---------------------------------------------
-            # Check patient role
-            # ---------------------------------------------
-
-            if user.get("role") != "patient":
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Only patients can download medical records."
-                    },
-                    status=status.HTTP_403_FORBIDDEN
-                )
-
-            # ---------------------------------------------
-            # Get patient ID
-            # ---------------------------------------------
-
-            patient_id = user.get(
-                "_id",
-                user.get("id")
-            )
-
-            if not patient_id:
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Patient ID not found."
-                    },
-                    status=status.HTTP_400_BAD_REQUEST
-                )
-
-            # ---------------------------------------------
-            # Get file
-            # ---------------------------------------------
-
-            file_data = get_medical_record_download_data(
-                patient_id,
-                record_id
-            )
-
-            if not file_data:
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": "Medical record not found."
-                    },
-                    status=status.HTTP_404_NOT_FOUND
-                )
-
-            # ---------------------------------------------
-            # Check file
-            # ---------------------------------------------
-
-            if not file_data.get("file_url"):
-
-                return Response(
-                    {
-                        "success": False,
-                        "message": "No file is available for this medical record."
-                    },
-                    status=status.HTTP_404_NOT_FOUND
-                )
-
-            return Response(
-                {
-                    "success": True,
-                    "message": "Medical record file found.",
-                    "data": file_data
-                },
-                status=status.HTTP_200_OK
-            )
-
-        except Exception as e:
-
-            return Response(
-                {
-                    "success": False,
-                    "message": "Unable to download medical record.",
-                    "error": str(e)
-                },
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR
-            )
+class PatientChatConversationDetailView(APIView):
+    authentication_classes=[MongoJWTAuthentication]; permission_classes=[IsPatientUser]
+    def get(self,request,conversation_id):
+        data=services.chat_conversation(pid(request),conversation_id)
+        return error("Conversation not found.",status.HTTP_404_NOT_FOUND) if not data else Response({"success":True,"conversation":data})

@@ -1,3 +1,1 @@
-from django.db import models
-
-# Create your models here.
+# This project uses MongoDB collections directly; Django ORM models are not required.

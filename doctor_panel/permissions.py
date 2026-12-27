@@ -2,13 +2,13 @@ from rest_framework.permissions import BasePermission
 
 
 class IsDoctorUser(BasePermission):
+    message = "Doctor access is required."
 
     def has_permission(self, request, view):
-
-        if not request.user:
-            return False
-
-        return (
-            request.user.get("role") == "doctor"
-            and request.user.get("is_active", True)
+        user = getattr(request, "user", None)
+        return bool(
+            user
+            and getattr(user, "is_authenticated", False)
+            and user.get("role") == "doctor"
+            and user.get("is_active", True)
         )

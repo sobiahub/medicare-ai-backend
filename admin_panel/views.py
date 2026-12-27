@@ -1,13 +1,14 @@
+from django.core.files.storage import default_storage
+
 from rest_framework import status
+from rest_framework.parsers import MultiPartParser, FormParser, JSONParser
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
+
 from accounts.authentication import MongoJWTAuthentication
-
 from .permissions import IsAdminUser
-from rest_framework.permissions import IsAuthenticated
-
-
 
 from .serializers import (
     DoctorCreateSerializer,
@@ -20,7 +21,9 @@ from .serializers import (
     AdminUserUpdateSerializer,
     DashboardStatsSerializer,
     RecentAppointmentSerializer,
-    ReportSerializer
+    ReportSerializer,
+    ServiceCreateSerializer,
+    ServiceUpdateSerializer,
 )
 
 from .services import (
@@ -54,201 +57,173 @@ from .services import (
 
     get_admin_dashboard_statistics,
     get_admin_recent_appointments,
+    generate_report,
 
-    generate_report
+    create_new_service,
+    get_services,
+    get_service,
+    update_existing_service,
+    remove_service,
 )
+
 
 
 class DoctorListCreateView(APIView):
 
-    authentication_classes = [
-        MongoJWTAuthentication
-    ]
+    def get_authenticators(self):
+        if self.request.method == "GET":
+            return []
 
-    permission_classes = [
-        IsAdminUser
-    ]
+        return [MongoJWTAuthentication()]
 
-    # GET ALL DOCTORS
+    def get_permissions(self):
+        if self.request.method == "GET":
+            return [AllowAny()]
+
+        return [IsAdminUser()]
+
+    # GET ALL DOCTORS - PUBLIC
     def get(self, request):
 
         doctors = get_doctors()
-
         doctor_list = []
 
         for doctor in doctors:
 
+            first_name = doctor.get("first_name", "")
+            last_name = doctor.get("last_name", "")
+
             doctor_list.append({
-
-                "id": str(
-                    doctor["_id"]
-                ),
-
-                "first_name":
-                    doctor.get(
-                        "first_name",
-                        ""
-                    ),
-
-                "last_name":
-                    doctor.get(
-                        "last_name",
-                        ""
-                    ),
-
-                "name":
-                    f"{doctor.get('first_name', '')} "
-                    f"{doctor.get('last_name', '')}".strip(),
-
-                "email":
-                    doctor.get(
-                        "email",
-                        ""
-                    ),
-
-                "phone":
-                    doctor.get(
-                        "phone",
-                        ""
-                    ),
-
-                "department":
-                    doctor.get(
-                        "department",
-                        ""
-                    ),
-
-                "specialization":
-                    doctor.get(
-                        "specialization",
-                        ""
-                    ),
-
-                "experience":
-                    doctor.get(
-                        "experience",
-                        0
-                    ),
-
-                "status":
-                    doctor.get(
-                        "status",
-                        "active"
-                    ),
-
-                "is_active":
-                    doctor.get(
-                        "is_active",
-                        True
-                    ),
+                "id": str(doctor["_id"]),
+                "first_name": first_name,
+                "last_name": last_name,
+                "name": f"Dr. {first_name} {last_name}".strip(),
+                "email": doctor.get("email", ""),
+                "phone": doctor.get("phone", ""),
+                "department": doctor.get("department", ""),
+                "specialization": doctor.get("specialization", ""),
+                "experience": doctor.get("experience", 0),
+                "qualification": doctor.get("qualification", ""),
+                "image": get_doctor_image_url(request, doctor),
+                "about": doctor.get("about", ""),
+                "languages": doctor.get("languages", []),
+                "consultation_fee": doctor.get("consultation_fee", 0),
+                "status": doctor.get("status", "active"),
+                "is_active": doctor.get("is_active", True),
             })
 
-        return Response(
-            {
-                "success": True,
-                "count": len(doctor_list),
-                "doctors": doctor_list,
-            },
-            status=status.HTTP_200_OK
-        )
+        return Response({
+            "success": True,
+            "count": len(doctor_list),
+            "doctors": doctor_list,
+        }, status=status.HTTP_200_OK)
 
-    # CREATE DOCTOR
+    # CREATE DOCTOR - ADMIN ONLY
     def post(self, request):
 
-        serializer = DoctorCreateSerializer(
-            data=request.data
-        )
-
-        serializer.is_valid(
-            raise_exception=True
-        )
+        serializer = DoctorCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
 
         try:
-
-            doctor = create_new_doctor(
-                serializer.validated_data
-            )
+            doctor = create_new_doctor(serializer.validated_data)
 
         except ValueError as error:
+            return Response({
+                "success": False,
+                "message": str(error),
+            }, status=status.HTTP_400_BAD_REQUEST)
 
-            return Response(
-                {
-                    "success": False,
-                    "message": str(error),
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
+        first_name = doctor.get("first_name", "")
+        last_name = doctor.get("last_name", "")
 
-        return Response(
-            {
-                "success": True,
-                "message":
-                    "Doctor created successfully.",
+        return Response({
+            "success": True,
+            "message": "Doctor created successfully.",
+            "doctor": {
+                "id": str(doctor["_id"]),
+                "first_name": first_name,
+                "last_name": last_name,
+                "name": f"Dr. {first_name} {last_name}".strip(),
+                "email": doctor.get("email", ""),
+                "phone": doctor.get("phone", ""),
+                "department": doctor.get("department", ""),
+                "specialization": doctor.get("specialization", ""),
+                "experience": doctor.get("experience", 0),
+                "qualification": doctor.get("qualification", ""),
+                "image": get_doctor_image_url(request, doctor),
+                "about": doctor.get("about", ""),
+                "languages": doctor.get("languages", []),
+                "consultation_fee": doctor.get("consultation_fee", 0),
+                "status": doctor.get("status", "active"),
+                "is_active": doctor.get("is_active", True),
+            }
+        }, status=status.HTTP_201_CREATED)
 
-                "doctor": {
-                    "id":
-                        str(doctor["_id"]),
 
-                    "first_name":
-                        doctor["first_name"],
+# COMMON DOCTOR IMAGE URL
+def get_doctor_image_url(request, doctor):
 
-                    "last_name":
-                        doctor["last_name"],
+    image_path = doctor.get("profile_image")
 
-                    "name":
-                        f"{doctor['first_name']} "
-                        f"{doctor['last_name']}",
+    if not image_path:
+        return None
 
-                    "email":
-                        doctor["email"],
+    image_url = default_storage.url(image_path)
 
-                    "phone":
-                        doctor["phone"],
-
-                    "department":
-                        doctor["department"],
-
-                    "specialization":
-                        doctor["specialization"],
-
-                    "experience":
-                        doctor["experience"],
-
-                    "status":
-                        doctor["status"],
-
-                    "is_active":
-                        doctor["is_active"],
-                }
-            },
-            status=status.HTTP_201_CREATED
-        )
+    return request.build_absolute_uri(image_url)
 
 
 class DoctorDetailView(APIView):
 
-    authentication_classes = [
-        MongoJWTAuthentication
-    ]
+    authentication_classes = [MongoJWTAuthentication]
+    permission_classes = [IsAdminUser]
 
-    permission_classes = [
-        IsAdminUser
-    ]
+    # DOCTOR IMAGE URL
+    def get_doctor_image_url(self, request, doctor):
+
+        image_path = doctor.get("profile_image")
+
+        if not image_path:
+            return None
+
+        image_url = default_storage.url(image_path)
+
+        return request.build_absolute_uri(image_url)
+
+    # DOCTOR RESPONSE DATA
+    def get_doctor_data(self, request, doctor):
+
+        return {
+            "id": str(doctor["_id"]),
+            "first_name": doctor.get("first_name", ""),
+            "last_name": doctor.get("last_name", ""),
+            "name": f"Dr. {doctor.get('first_name', '')} {doctor.get('last_name', '')}".strip(),
+            "email": doctor.get("email", ""),
+            "phone": doctor.get("phone", ""),
+            "department": doctor.get("department", ""),
+            "specialization": doctor.get("specialization", ""),
+            "experience": doctor.get("experience", 0),
+            "qualification": doctor.get("qualification", ""),
+            "image": self.get_doctor_image_url(request, doctor),
+            "about": doctor.get("about", ""),
+            "languages": doctor.get("languages", []),
+            "consultation_fee": doctor.get("consultation_fee", 0),
+            "status": doctor.get("status", "active"),
+            "is_active": doctor.get("is_active", True),
+            "created_at": doctor.get("created_at"),
+            "updated_at": doctor.get("updated_at"),
+        }
 
     # GET SINGLE DOCTOR
     def get(self, request, doctor_id):
 
-        doctor = get_doctor(
-            doctor_id
-        )
+        doctor = get_doctor(doctor_id)
 
         if not doctor:
-
             return Response(
                 {
                     "success": False,
-                    "message":
-                        "Doctor not found."
+                    "message": "Doctor not found."
                 },
                 status=status.HTTP_404_NOT_FOUND
             )
@@ -256,85 +231,7 @@ class DoctorDetailView(APIView):
         return Response(
             {
                 "success": True,
-
-                "doctor": {
-                    "id":
-                        str(doctor["_id"]),
-
-                    "first_name":
-                        doctor.get(
-                            "first_name",
-                            ""
-                        ),
-
-                    "last_name":
-                        doctor.get(
-                            "last_name",
-                            ""
-                        ),
-
-                    "name":
-                        f"{doctor.get('first_name', '')} "
-                        f"{doctor.get('last_name', '')}".strip(),
-
-                    "email":
-                        doctor.get(
-                            "email",
-                            ""
-                        ),
-
-                    "phone":
-                        doctor.get(
-                            "phone",
-                            ""
-                        ),
-
-                    "department":
-                        doctor.get(
-                            "department",
-                            ""
-                        ),
-
-                    "specialization":
-                        doctor.get(
-                            "specialization",
-                            ""
-                        ),
-
-                    "experience":
-                        doctor.get(
-                            "experience",
-                            0
-                        ),
-
-                    "status":
-                        doctor.get(
-                            "status",
-                            "active"
-                        ),
-
-                    "is_active":
-                        doctor.get(
-                            "is_active",
-                            True
-                        ),
-
-                    "is_verified":
-                        doctor.get(
-                            "is_verified",
-                            False
-                        ),
-
-                    "created_at":
-                        doctor.get(
-                            "created_at"
-                        ),
-
-                    "updated_at":
-                        doctor.get(
-                            "updated_at"
-                        ),
-                }
+                "doctor": self.get_doctor_data(request, doctor)
             },
             status=status.HTTP_200_OK
         )
@@ -347,36 +244,28 @@ class DoctorDetailView(APIView):
             partial=True
         )
 
-        serializer.is_valid(
-            raise_exception=True
-        )
+        serializer.is_valid(raise_exception=True)
 
         try:
-
-            updated_doctor = (
-                update_existing_doctor(
-                    doctor_id,
-                    serializer.validated_data
-                )
+            updated_doctor = update_existing_doctor(
+                doctor_id,
+                serializer.validated_data
             )
 
         except ValueError as error:
-
             return Response(
                 {
                     "success": False,
-                    "message": str(error),
+                    "message": str(error)
                 },
                 status=status.HTTP_400_BAD_REQUEST
             )
 
         if not updated_doctor:
-
             return Response(
                 {
                     "success": False,
-                    "message":
-                        "Doctor not found or nothing to update."
+                    "message": "Doctor not found or no valid changes provided."
                 },
                 status=status.HTTP_404_NOT_FOUND
             )
@@ -384,71 +273,8 @@ class DoctorDetailView(APIView):
         return Response(
             {
                 "success": True,
-                "message":
-                    "Doctor updated successfully.",
-
-                "doctor": {
-                    "id":
-                        str(updated_doctor["_id"]),
-
-                    "first_name":
-                        updated_doctor.get(
-                            "first_name",
-                            ""
-                        ),
-
-                    "last_name":
-                        updated_doctor.get(
-                            "last_name",
-                            ""
-                        ),
-
-                    "name":
-                        f"{updated_doctor.get('first_name', '')} "
-                        f"{updated_doctor.get('last_name', '')}".strip(),
-
-                    "email":
-                        updated_doctor.get(
-                            "email",
-                            ""
-                        ),
-
-                    "phone":
-                        updated_doctor.get(
-                            "phone",
-                            ""
-                        ),
-
-                    "department":
-                        updated_doctor.get(
-                            "department",
-                            ""
-                        ),
-
-                    "specialization":
-                        updated_doctor.get(
-                            "specialization",
-                            ""
-                        ),
-
-                    "experience":
-                        updated_doctor.get(
-                            "experience",
-                            0
-                        ),
-
-                    "status":
-                        updated_doctor.get(
-                            "status",
-                            "active"
-                        ),
-
-                    "is_active":
-                        updated_doctor.get(
-                            "is_active",
-                            True
-                        ),
-                }
+                "message": "Doctor updated successfully.",
+                "doctor": self.get_doctor_data(request, updated_doctor)
             },
             status=status.HTTP_200_OK
         )
@@ -456,44 +282,37 @@ class DoctorDetailView(APIView):
     # DELETE DOCTOR
     def delete(self, request, doctor_id):
 
-        doctor = get_doctor(
-            doctor_id
-        )
-
-        if not doctor:
-
-            return Response(
-                {
-                    "success": False,
-                    "message":
-                        "Doctor not found."
-                },
-                status=status.HTTP_404_NOT_FOUND
-            )
-
-        deleted = remove_doctor(
-            doctor_id
-        )
+        deleted = remove_doctor(doctor_id)
 
         if not deleted:
-
             return Response(
                 {
                     "success": False,
-                    "message":
-                        "Unable to delete doctor."
+                    "message": "Doctor not found."
                 },
-                status=status.HTTP_400_BAD_REQUEST
+                status=status.HTTP_404_NOT_FOUND
             )
 
         return Response(
             {
                 "success": True,
-                "message":
-                    "Doctor deleted successfully."
+                "message": "Doctor deleted successfully."
             },
             status=status.HTTP_200_OK
         )
+
+
+# COMMON DOCTOR IMAGE URL
+def get_doctor_image_url(request, doctor):
+
+    image_path = doctor.get("profile_image")
+
+    if not image_path:
+        return None
+
+    image_url = default_storage.url(image_path)
+
+    return request.build_absolute_uri(image_url)
 
 
 
@@ -1488,377 +1307,298 @@ class AppointmentDetailView(APIView):
 
 
 # DEPARTMENT LIST + CREATE
+
 class DepartmentListCreateView(APIView):
 
-    authentication_classes = [
-        MongoJWTAuthentication
-    ]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
 
-    permission_classes = [
-        IsAdminUser
-    ]
+    def get_authenticators(self):
+        if self.request.method == "GET":
+            return []
 
+        return [MongoJWTAuthentication()]
 
-    # GET ALL DEPARTMENTS
+    def get_permissions(self):
+        if self.request.method == "GET":
+            return [AllowAny()]
 
+        return [IsAdminUser()]
+
+    def serialize_department(self, department, request=None):
+
+        department_status = department.get("status", "active")
+        image = department.get("image", "")
+
+        if image:
+
+            if image.startswith(("http://", "https://")):
+                image_url = image
+
+            elif image.startswith("assets/"):
+                image_url = f"/{image}"
+
+            elif image.startswith("/"):
+                image_url = image
+
+            else:
+                image_url = default_storage.url(image)
+
+            if request:
+                image_url = request.build_absolute_uri(image_url)
+
+        else:
+            image_url = ""
+
+        return {
+            "id": str(department["_id"]),
+            "name": department.get("name", ""),
+            "description": department.get("description", ""),
+            "image": image_url,
+            "icon": department.get("icon", "bi bi-hospital"),
+            "services": department.get("services", []),
+            "status": department_status,
+            "available": department_status == "active",
+            "created_at": department.get("created_at"),
+            "updated_at": department.get("updated_at"),
+        }
+
+    # GET DEPARTMENTS - PUBLIC
     def get(self, request):
-
-        departments = get_departments()
-
-        department_list = []
-
-        for department in departments:
-
-            department_list.append(
-                self.serialize_department(
-                    department
-                )
-            )
-
-        return Response(
-            {
-                "success": True,
-                "count": len(department_list),
-                "departments": department_list,
-            },
-            status=status.HTTP_200_OK
-        )
-
-    # CREATE DEPARTMENT
-    def post(self, request):
-
-        serializer = DepartmentCreateSerializer(
-            data=request.data
-        )
-
-        serializer.is_valid(
-            raise_exception=True
-        )
 
         try:
 
-            department = (
-                create_new_department(
-                    serializer.validated_data
-                )
+            departments = get_departments()
+
+            serialized_departments = [
+                self.serialize_department(department, request)
+                for department in departments
+                if department.get("status", "active") == "active"
+            ]
+
+            return Response({
+                "success": True,
+                "count": len(serialized_departments),
+                "departments": serialized_departments,
+            }, status=status.HTTP_200_OK)
+
+        except Exception as error:
+
+            return Response({
+                "success": False,
+                "message": str(error),
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    # CREATE DEPARTMENT - ADMIN ONLY
+    def post(self, request):
+
+        serializer = DepartmentCreateSerializer(data=request.data)
+
+        if not serializer.is_valid():
+            return Response({
+                "success": False,
+                "errors": serializer.errors,
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        try:
+
+            department = create_new_department(
+                serializer.validated_data
             )
+
+            return Response({
+                "success": True,
+                "message": "Department created successfully.",
+                "department": self.serialize_department(
+                    department,
+                    request
+                ),
+            }, status=status.HTTP_201_CREATED)
 
         except ValueError as error:
 
-            return Response(
-                {
-                    "success": False,
-                    "message": str(error)
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
+            return Response({
+                "success": False,
+                "message": str(error),
+            }, status=status.HTTP_400_BAD_REQUEST)
 
-        return Response(
-            {
-                "success": True,
-                "message":
-                    "Department created successfully.",
-                "department":
-                    self.serialize_department(
-                        department
-                    )
-            },
-            status=status.HTTP_201_CREATED
-        )
+        except Exception as error:
 
-    # SERIALIZER
-    def serialize_department(
-        self,
-        department
-    ):
-
-        return {
-
-            "id":
-                str(department["_id"]),
-
-            "name":
-                department.get(
-                    "name",
-                    ""
-                ),
-
-            "description":
-                department.get(
-                    "description",
-                    ""
-                ),
-
-            "status":
-                department.get(
-                    "status",
-                    "active"
-                ),
-
-            "created_at":
-                department.get(
-                    "created_at"
-                ),
-
-            "updated_at":
-                department.get(
-                    "updated_at"
-                ),
-        }
-
-
-
-
+            return Response({
+                "success": False,
+                "message": str(error),
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
 
 # DEPARTMENT DETAIL
+
 class DepartmentDetailView(APIView):
+    authentication_classes = [MongoJWTAuthentication]
+    permission_classes = [IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser, JSONParser]
 
-    authentication_classes = [
-        MongoJWTAuthentication
-    ]
+    def serialize_department(self, department, request=None):
+        department_status = department.get("status", "active")
+        image = department.get("image", "")
 
-    permission_classes = [
-        IsAdminUser
-    ]
+        if image:
+            if image.startswith(("http://", "https://")):
+                image_url = image
+            elif image.startswith("assets/"):
+                image_url = f"/{image}"
+            elif image.startswith("/"):
+                image_url = image
+            else:
+                image_url = default_storage.url(image)
 
-    # GET
-    def get(
-        self,
-        request,
-        department_id
-    ):
+            if request:
+                image_url = request.build_absolute_uri(image_url)
+        else:
+            image_url = ""
 
-        department = get_department(
-            department_id
-        )
+        return {
+            "id": str(department["_id"]),
+            "name": department.get("name", ""),
+            "description": department.get("description", ""),
+            "image": image_url,
+            "icon": department.get("icon", "bi bi-hospital"),
+            "services": department.get("services", []),
+            "status": department_status,
+            "available": department_status == "active",
+            "created_at": department.get("created_at"),
+            "updated_at": department.get("updated_at"),
+        }
 
-        if not department:
+    def get(self, request, department_id):
+        try:
+            department = get_department(department_id)
 
-            return Response(
-                {
+            if not department:
+                return Response({
                     "success": False,
-                    "message":
-                        "Department not found."
-                },
-                status=status.HTTP_404_NOT_FOUND
-            )
+                    "message": "Department not found.",
+                }, status=status.HTTP_404_NOT_FOUND)
 
-        return Response(
-            {
+            return Response({
                 "success": True,
-                "department":
-                    self.serialize_department(
-                        department
-                    )
-            },
-            status=status.HTTP_200_OK
-        )
+                "department": self.serialize_department(
+                    department,
+                    request
+                ),
+            }, status=status.HTTP_200_OK)
 
-    # PUT
-    def put(
-        self,
-        request,
-        department_id
-    ):
+        except Exception as e:
+            return Response({
+                "success": False,
+                "message": str(e),
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
-        serializer = DepartmentUpdateSerializer(
-            data=request.data
-        )
+    def put(self, request, department_id):
+        serializer = DepartmentUpdateSerializer(data=request.data)
 
-        serializer.is_valid(
-            raise_exception=True
-        )
+        if not serializer.is_valid():
+            return Response({
+                "success": False,
+                "errors": serializer.errors,
+            }, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-
-            department = (
-                update_existing_department(
-                    department_id,
-                    serializer.validated_data
-                )
+            department = update_existing_department(
+                department_id,
+                serializer.validated_data
             )
 
-        except ValueError as error:
-
-            return Response(
-                {
+            if not department:
+                return Response({
                     "success": False,
-                    "message": str(error)
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
+                    "message": "Department not found or nothing to update.",
+                }, status=status.HTTP_404_NOT_FOUND)
 
-        if not department:
-
-            return Response(
-                {
-                    "success": False,
-                    "message":
-                        "Department not found or nothing to update."
-                },
-                status=status.HTTP_404_NOT_FOUND
-            )
-
-        return Response(
-            {
+            return Response({
                 "success": True,
-                "message":
-                    "Department updated successfully.",
-                "department":
-                    self.serialize_department(
-                        department
-                    )
-            },
-            status=status.HTTP_200_OK
-        )
+                "message": "Department updated successfully.",
+                "department": self.serialize_department(
+                    department,
+                    request
+                ),
+            }, status=status.HTTP_200_OK)
 
-    # PATCH
-    def patch(
-        self,
-        request,
-        department_id
-    ):
+        except ValueError as e:
+            return Response({
+                "success": False,
+                "message": str(e),
+            }, status=status.HTTP_400_BAD_REQUEST)
 
+        except Exception as e:
+            return Response({
+                "success": False,
+                "message": str(e),
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    def patch(self, request, department_id):
         serializer = DepartmentUpdateSerializer(
             data=request.data,
             partial=True
         )
 
-        serializer.is_valid(
-            raise_exception=True
-        )
+        if not serializer.is_valid():
+            return Response({
+                "success": False,
+                "errors": serializer.errors,
+            }, status=status.HTTP_400_BAD_REQUEST)
 
         try:
-
-            department = (
-                update_existing_department(
-                    department_id,
-                    serializer.validated_data
-                )
+            department = update_existing_department(
+                department_id,
+                serializer.validated_data
             )
 
-        except ValueError as error:
-
-            return Response(
-                {
+            if not department:
+                return Response({
                     "success": False,
-                    "message": str(error)
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
+                    "message": "Department not found or nothing to update.",
+                }, status=status.HTTP_404_NOT_FOUND)
 
-        if not department:
-
-            return Response(
-                {
-                    "success": False,
-                    "message":
-                        "Department not found or nothing to update."
-                },
-                status=status.HTTP_404_NOT_FOUND
-            )
-
-        return Response(
-            {
+            return Response({
                 "success": True,
-                "message":
-                    "Department updated successfully.",
-                "department":
-                    self.serialize_department(
-                        department
-                    )
-            },
-            status=status.HTTP_200_OK
-        )
+                "message": "Department updated successfully.",
+                "department": self.serialize_department(
+                    department,
+                    request
+                ),
+            }, status=status.HTTP_200_OK)
 
-    # DELETE
-    def delete(
-        self,
-        request,
-        department_id
-    ):
+        except ValueError as e:
+            return Response({
+                "success": False,
+                "message": str(e),
+            }, status=status.HTTP_400_BAD_REQUEST)
 
-        department = get_department(
-            department_id
-        )
+        except Exception as e:
+            return Response({
+                "success": False,
+                "message": str(e),
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
-        if not department:
+    def delete(self, request, department_id):
+        try:
+            deleted = remove_department(department_id)
 
-            return Response(
-                {
+            if not deleted:
+                return Response({
                     "success": False,
-                    "message":
-                        "Department not found."
-                },
-                status=status.HTTP_404_NOT_FOUND
-            )
+                    "message": "Department not found.",
+                }, status=status.HTTP_404_NOT_FOUND)
 
-        deleted = remove_department(
-            department_id
-        )
-
-        if not deleted:
-
-            return Response(
-                {
-                    "success": False,
-                    "message":
-                        "Unable to delete department."
-                },
-                status=status.HTTP_400_BAD_REQUEST
-            )
-
-        return Response(
-            {
+            return Response({
                 "success": True,
-                "message":
-                    "Department deleted successfully."
-            },
-            status=status.HTTP_200_OK
-        )
+                "message": "Department deleted successfully.",
+            }, status=status.HTTP_200_OK)
 
-    # SERIALIZER
-    def serialize_department(
-        self,
-        department
-    ):
-
-        return {
-
-            "id":
-                str(department["_id"]),
-
-            "name":
-                department.get(
-                    "name",
-                    ""
-                ),
-
-            "description":
-                department.get(
-                    "description",
-                    ""
-                ),
-
-            "status":
-                department.get(
-                    "status",
-                    "active"
-                ),
-
-            "created_at":
-                department.get(
-                    "created_at"
-                ),
-
-            "updated_at":
-                department.get(
-                    "updated_at"
-                ),
-        }
-
-
+        except Exception as e:
+            return Response({
+                "success": False,
+                "message": str(e),
+            }, status=status.HTTP_400_BAD_REQUEST)
 
 
 
@@ -2414,3 +2154,307 @@ class AdminReportsView(APIView):
             },
             status=status.HTTP_200_OK
         )
+
+
+
+
+
+
+
+
+
+# ==========================================
+# SERVICE IMAGE URL
+# ==========================================
+
+def get_service_image_url(request, service):
+
+    image_path = service.get("image", "")
+
+    if not image_path:
+        return ""
+
+    # Uploaded service images
+    if image_path.startswith("services/"):
+
+        image_url = default_storage.url(image_path)
+
+        return request.build_absolute_uri(image_url)
+
+    # Preserve existing static or external image paths
+    return image_path
+
+
+# ==========================================
+# SERVICE RESPONSE SERIALIZER
+# ==========================================
+
+def serialize_service(request, service):
+
+    service_status = service.get("status", "active")
+
+    return {
+        "id": str(service["_id"]),
+        "title": service.get("title", ""),
+        "category": service.get("category", ""),
+        "image": get_service_image_url(request, service),
+        "description": service.get("description", ""),
+        "longDescription": service.get("longDescription", ""),
+        "doctors": service.get("doctors", 0),
+        "patients": service.get("patients", "0"),
+        "features": service.get("features", []),
+        "status": service_status,
+        "available": service_status == "active",
+        "featured": service.get("featured", False),
+
+        "created_at": (
+            service["created_at"].isoformat()
+            if service.get("created_at") else None
+        ),
+
+        "updated_at": (
+            service["updated_at"].isoformat()
+            if service.get("updated_at") else None
+        ),
+    }
+
+
+# ==========================================
+# ADMIN SERVICES LIST + CREATE
+# ==========================================
+
+class ServiceListCreateView(APIView):
+
+    parser_classes = [
+        MultiPartParser,
+        FormParser,
+        JSONParser,
+    ]
+
+    def get_authenticators(self):
+        if self.request.method == "GET":
+            return []
+
+        return [MongoJWTAuthentication()]
+
+    def get_permissions(self):
+        if self.request.method == "GET":
+            return [AllowAny()]
+
+        return [IsAdminUser()]
+
+    # GET SERVICES - PUBLIC
+    def get(self, request):
+
+        services = get_services(active_only=True)
+
+        return Response({
+            "success": True,
+            "count": len(services),
+            "services": [
+                serialize_service(request, service)
+                for service in services
+            ]
+        }, status=status.HTTP_200_OK)
+
+    # CREATE SERVICE - ADMIN ONLY
+    def post(self, request):
+
+        serializer = ServiceCreateSerializer(
+            data=request.data
+        )
+
+        serializer.is_valid(raise_exception=True)
+
+        try:
+
+            service = create_new_service(
+                serializer.validated_data
+            )
+
+            return Response({
+                "success": True,
+                "message": "Service created successfully.",
+                "service": serialize_service(request, service)
+            }, status=status.HTTP_201_CREATED)
+
+        except ValueError as error:
+
+            return Response({
+                "success": False,
+                "message": str(error)
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        except Exception as error:
+
+            return Response({
+                "success": False,
+                "message": str(error)
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+
+# ==========================================
+# ADMIN SERVICE DETAIL + UPDATE + DELETE
+# ==========================================
+
+class ServiceDetailView(APIView):
+
+    authentication_classes = [MongoJWTAuthentication]
+    permission_classes = [IsAdminUser]
+
+    parser_classes = [
+        MultiPartParser,
+        FormParser,
+        JSONParser,
+    ]
+
+    def get(self, request, service_id):
+
+        service = get_service(service_id)
+
+        if not service:
+
+            return Response({
+                "success": False,
+                "message": "Service not found."
+            }, status=status.HTTP_404_NOT_FOUND)
+
+        return Response({
+            "success": True,
+            "service": serialize_service(request, service)
+        }, status=status.HTTP_200_OK)
+
+    def put(self, request, service_id):
+
+        serializer = ServiceUpdateSerializer(
+            data=request.data
+        )
+
+        serializer.is_valid(raise_exception=True)
+
+        return self.update_service_data(
+            request,
+            service_id,
+            serializer.validated_data
+        )
+
+    def patch(self, request, service_id):
+
+        serializer = ServiceUpdateSerializer(
+            data=request.data,
+            partial=True
+        )
+
+        serializer.is_valid(raise_exception=True)
+
+        return self.update_service_data(
+            request,
+            service_id,
+            serializer.validated_data
+        )
+
+    def update_service_data(self, request, service_id, data):
+
+        try:
+
+            service = update_existing_service(
+                service_id,
+                data
+            )
+
+            if not service:
+
+                return Response({
+                    "success": False,
+                    "message": "Service not found."
+                }, status=status.HTTP_404_NOT_FOUND)
+
+            return Response({
+                "success": True,
+                "message": "Service updated successfully.",
+                "service": serialize_service(request, service)
+            }, status=status.HTTP_200_OK)
+
+        except ValueError as error:
+
+            return Response({
+                "success": False,
+                "message": str(error)
+            }, status=status.HTTP_400_BAD_REQUEST)
+
+        except Exception as error:
+
+            return Response({
+                "success": False,
+                "message": str(error)
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+    def delete(self, request, service_id):
+
+        try:
+
+            deleted = remove_service(service_id)
+
+            if not deleted:
+
+                return Response({
+                    "success": False,
+                    "message": "Service not found."
+                }, status=status.HTTP_404_NOT_FOUND)
+
+            return Response({
+                "success": True,
+                "message": "Service deleted successfully."
+            }, status=status.HTTP_200_OK)
+
+        except Exception as error:
+
+            return Response({
+                "success": False,
+                "message": str(error)
+            }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+
+# ==========================================
+# PUBLIC SERVICES
+# ==========================================
+
+class PublicServiceListView(APIView):
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+
+        services = get_services(active_only=True)
+
+        return Response({
+            "success": True,
+            "count": len(services),
+            "services": [
+                serialize_service(request, service)
+                for service in services
+            ]
+        }, status=status.HTTP_200_OK)
+
+class PublicFeaturedServiceListView(APIView):
+
+    authentication_classes = []
+    permission_classes = [AllowAny]
+
+    def get(self, request):
+
+        services = get_services(
+            active_only=True,
+            featured_only=True
+        )
+
+        return Response({
+            "success": True,
+            "count": len(services),
+            "services": [
+                serialize_service(request, service)
+                for service in services
+            ]
+        }, status=status.HTTP_200_OK)

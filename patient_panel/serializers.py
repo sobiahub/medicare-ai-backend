@@ -1,162 +1,51 @@
+from bson import ObjectId
+from bson.errors import InvalidId
 from rest_framework import serializers
 
-
-class PatientDashboardSerializer(serializers.Serializer):
-
-    patient = serializers.DictField()
-
-    doctor = serializers.DictField(
-        allow_null=True
-    )
-
-    quick_actions = serializers.DictField()
-
-    recent_appointments = serializers.ListField()
-
-    health_summary = serializers.DictField()
-
-    appointment_reminder = serializers.DictField(
-        allow_null=True
-    )
-
-
-
-
-
-class PatientAppointmentSerializer(
-    serializers.Serializer
-):
-
-    id = serializers.CharField()
-
-    patient_id = serializers.CharField()
-
-    patient_name = serializers.CharField()
-
-    patient_email = serializers.EmailField()
-
+class AppointmentBookingSerializer(serializers.Serializer):
     doctor_id = serializers.CharField()
+    appointment_date = serializers.DateField()
+    appointment_time = serializers.TimeField()
+    reason = serializers.CharField(max_length=500, required=False, allow_blank=True)
+    def validate_doctor_id(self, value):
+        try: ObjectId(value)
+        except (InvalidId, TypeError): raise serializers.ValidationError("Invalid doctor ID.")
+        return value
+    def validate_reason(self, value): return value.strip()
 
-    doctor_name = serializers.CharField()
+class DoctorAvailabilityQuerySerializer(serializers.Serializer):
+    date = serializers.DateField()
 
-    doctor_email = serializers.EmailField()
+class PatientProfileUpdateSerializer(serializers.Serializer):
+    first_name = serializers.CharField(max_length=50, required=False)
+    last_name = serializers.CharField(max_length=50, required=False)
+    phone = serializers.CharField(max_length=20, required=False, allow_blank=True)
+    gender = serializers.ChoiceField(choices=["male", "female", "other"], required=False)
+    date_of_birth = serializers.CharField(max_length=30, required=False, allow_blank=True)
+    address = serializers.CharField(max_length=300, required=False, allow_blank=True)
+    def validate_first_name(self, value): return value.strip()
+    def validate_last_name(self, value): return value.strip()
+    def validate_phone(self, value): return value.strip()
+    def validate_date_of_birth(self, value): return value.strip()
+    def validate_address(self, value): return value.strip()
 
-    department = serializers.CharField()
+class PatientSupportSerializer(serializers.Serializer):
+    subject = serializers.CharField(max_length=120)
+    category = serializers.ChoiceField(choices=["appointment", "account", "medical_records", "technical", "general"])
+    message = serializers.CharField(max_length=3000)
+    def validate_subject(self, value):
+        value=value.strip()
+        if len(value)<3: raise serializers.ValidationError("Subject must contain at least 3 characters.")
+        return value
+    def validate_message(self, value):
+        value=value.strip()
+        if len(value)<10: raise serializers.ValidationError("Message must contain at least 10 characters.")
+        return value
 
-    specialization = serializers.CharField()
-
-    appointment_date = serializers.CharField()
-
-    appointment_time = serializers.CharField()
-
-    reason = serializers.CharField(
-        allow_blank=True
-    )
-
-    notes = serializers.CharField(
-        allow_blank=True
-    )
-
-    status = serializers.CharField()
-
-
-class AppointmentSummarySerializer(
-    serializers.Serializer
-):
-
-    total = serializers.IntegerField()
-
-    upcoming = serializers.IntegerField()
-
-    completed = serializers.IntegerField()
-
-    cancelled = serializers.IntegerField()
-
-
-
-
-
-
-class MedicalRecordSerializer(serializers.Serializer):
-    id = serializers.CharField()
-    patient_id = serializers.CharField(required=False, allow_blank=True)
-
-    title = serializers.CharField()
-    type = serializers.CharField()
-
-    description = serializers.CharField(
-        required=False,
-        allow_blank=True
-    )
-
-    doctor_id = serializers.CharField(
-        required=False,
-        allow_blank=True
-    )
-
-    doctor_name = serializers.CharField(
-        required=False,
-        allow_blank=True
-    )
-
-    doctor_email = serializers.CharField(
-        required=False,
-        allow_blank=True
-    )
-
-    specialization = serializers.CharField(
-        required=False,
-        allow_blank=True
-    )
-
-    department = serializers.CharField(
-        required=False,
-        allow_blank=True
-    )
-
-    date = serializers.CharField()
-
-    status = serializers.CharField(
-        required=False,
-        allow_blank=True
-    )
-
-    notes = serializers.CharField(
-        required=False,
-        allow_blank=True
-    )
-
-    file_name = serializers.CharField(
-        required=False,
-        allow_blank=True,
-        allow_null=True
-    )
-
-    file_url = serializers.CharField(
-        required=False,
-        allow_blank=True,
-        allow_null=True
-    )
-
-    created_at = serializers.CharField(
-        required=False,
-        allow_blank=True,
-        allow_null=True
-    )
-
-    updated_at = serializers.CharField(
-        required=False,
-        allow_blank=True,
-        allow_null=True
-    )
-
-
-class MedicalRecordFilterSerializer(serializers.Serializer):
-    type = serializers.ChoiceField(
-        choices=[
-            "consultation",
-            "lab_report",
-            "prescription"
-        ],
-        required=False
-    )
+class PatientChatSerializer(serializers.Serializer):
+    message = serializers.CharField(max_length=2000)
+    conversation_id = serializers.CharField(required=False, allow_blank=True)
+    def validate_message(self, value):
+        value=value.strip()
+        if not value: raise serializers.ValidationError("Please enter a message.")
+        return value

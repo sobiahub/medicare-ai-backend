@@ -1,6 +1,7 @@
 from datetime import datetime, timezone
 
 from django.contrib.auth.hashers import make_password
+from django.core.files.storage import default_storage
 
 from .repositories import (
     create_doctor,
@@ -55,63 +56,51 @@ def create_new_doctor(data):
 
     email = data["email"].lower().strip()
 
-    existing_doctor = get_doctor_by_email(
-        email
-    )
+    existing_doctor = get_doctor_by_email(email)
 
     if existing_doctor:
-
         raise ValueError(
             "A doctor with this email already exists."
         )
 
+    profile_image = data.get("profile_image")
+    image_path = None
+
+    if profile_image:
+        image_path = default_storage.save(
+            f"doctors/{profile_image.name}",
+            profile_image
+        )
+
     doctor = {
+        "first_name": data["first_name"].strip(),
+        "last_name": data["last_name"].strip(),
+        "email": email,
+        "phone": data["phone"].strip(),
+        "password": make_password(data["password"]),
 
-        "first_name":
-            data["first_name"].strip(),
-
-        "last_name":
-            data["last_name"].strip(),
-
-        "email":
-            email,
-
-        "phone":
-            data["phone"].strip(),
-
-        "password":
-            make_password(
-                data["password"]
-            ),
-
-        # Backend controlled
         "role": "doctor",
 
-        "department":
-            data["department"].strip(),
+        "department": data["department"].strip(),
+        "specialization": data["specialization"].strip(),
+        "experience": data["experience"],
 
-        "specialization":
-            data["specialization"].strip(),
-
-        "experience":
-            data["experience"],
+        "qualification": data["qualification"].strip(),
+        "profile_image": image_path,
+        "about": data.get("about", "").strip(),
+        "languages": data.get("languages", []),
+        "consultation_fee": data["consultation_fee"],
 
         "status": "active",
-
         "is_active": True,
-
         "is_verified": True,
 
-        "created_at":
-            datetime.now(timezone.utc),
-
-        "updated_at":
-            datetime.now(timezone.utc),
+        "created_at": datetime.now(timezone.utc),
+        "updated_at": datetime.now(timezone.utc),
     }
 
-    return create_doctor(
-        doctor
-    )
+    return create_doctor(doctor)
+
 
 
 def get_doctors():
@@ -126,17 +115,11 @@ def get_doctor(doctor_id):
     )
 
 
-def update_existing_doctor(
-    doctor_id,
-    data
-):
+def update_existing_doctor(doctor_id, data):
 
-    doctor = get_doctor_by_id(
-        doctor_id
-    )
+    doctor = get_doctor_by_id(doctor_id)
 
     if not doctor:
-
         return None
 
     update_data = {}
@@ -149,6 +132,10 @@ def update_existing_doctor(
         "department",
         "specialization",
         "experience",
+        "qualification",
+        "about",
+        "languages",
+        "consultation_fee",
         "status",
     ]
 
@@ -171,33 +158,43 @@ def update_existing_doctor(
 
         if (
             existing_doctor
-            and str(existing_doctor["_id"])
-            != str(doctor["_id"])
+            and str(existing_doctor["_id"]) != str(doctor["_id"])
         ):
-
             raise ValueError(
                 "A doctor with this email already exists."
             )
 
-    # Keep status and is_active synchronized
+    # Handle profile image update
+    if "profile_image" in data:
+
+        profile_image = data["profile_image"]
+
+        if profile_image:
+
+            image_path = default_storage.save(
+                f"doctors/{profile_image.name}",
+                profile_image
+            )
+
+            update_data["profile_image"] = image_path
+
+    # Synchronize status
     if "status" in update_data:
 
         update_data["is_active"] = (
             update_data["status"] == "active"
         )
 
-    update_data["updated_at"] = (
-        datetime.now(timezone.utc)
-    )
+    update_data["updated_at"] = datetime.now(timezone.utc)
 
     if not update_data:
-
         return None
 
     return update_doctor(
         doctor_id,
         update_data
     )
+
 
 
 def remove_doctor(doctor_id):
@@ -473,74 +470,99 @@ def remove_appointment(
 
 
 # DEPARTMENT SERVICES
+
+from datetime import datetime, timezone
+from django.core.files.storage import default_storage
+
+
+def save_department_image(image):
+    if not image:
+        return ""
+
+    filename = default_storage.save(
+        f"departments/{image.name}",
+        image
+    )
+
+    return filename
+
+
+def delete_department_image(image_path):
+    if not image_path:
+        return
+
+    # Only delete images managed by this department upload system.
+    if image_path.startswith("departments/"):
+        if default_storage.exists(image_path):
+            default_storage.delete(image_path)
+
+
 def create_new_department(data):
 
     name = data["name"].strip()
 
-    existing_department = get_department_by_name(
-        name
-    )
+    existing_department = get_department_by_name(name)
 
     if existing_department:
-
         raise ValueError(
             "A department with this name already exists."
         )
 
-    department_data = {
+    image = data.get("image")
+    image_path = ""
 
-        "name":
-            name,
+    try:
+        if image:
+            image_path = save_department_image(image)
 
-        "description":
-            data.get(
-                "description",
-                ""
+        department_data = {
+            "name": name,
+
+            "description": data.get(
+                "description", ""
             ).strip(),
 
-        "status":
-            data.get(
-                "status",
-                "active"
-            ),
+            "image": image_path,
 
-        "created_at":
-            datetime.now(timezone.utc),
+            "icon": data.get(
+                "icon", "bi bi-hospital"
+            ).strip(),
 
-        "updated_at":
-            datetime.now(timezone.utc),
-    }
+            "services": [
+                service.strip()
+                for service in data.get("services", [])
+                if service.strip()
+            ],
 
-    return create_department(
-        department_data
-    )
+            "status": data.get("status", "active"),
+
+            "created_at": datetime.now(timezone.utc),
+
+            "updated_at": datetime.now(timezone.utc),
+        }
+
+        return create_department(department_data)
+
+    except Exception:
+        if image_path:
+            delete_department_image(image_path)
+
+        raise
 
 
 def get_departments():
-
     return get_all_departments()
 
 
-def get_department(
-    department_id
-):
-
-    return get_department_by_id(
-        department_id
-    )
+def get_department(department_id):
+    return get_department_by_id(department_id)
 
 
-def update_existing_department(
-    department_id,
-    data
-):
+def update_existing_department(department_id, data):
 
-    department = get_department_by_id(
-        department_id
-    )
+    department = get_department_by_id(department_id)
 
     if not department:
-
         return None
 
     update_data = {}
@@ -549,16 +571,13 @@ def update_existing_department(
 
         name = data["name"].strip()
 
-        existing_department = (
-            get_department_by_name(name)
-        )
+        existing_department = get_department_by_name(name)
 
         if (
             existing_department
             and str(existing_department["_id"])
             != str(department["_id"])
         ):
-
             raise ValueError(
                 "A department with this name already exists."
             )
@@ -566,36 +585,74 @@ def update_existing_department(
         update_data["name"] = name
 
     if "description" in data:
+        update_data["description"] = data["description"].strip()
 
-        update_data["description"] = (
-            data["description"].strip()
-        )
+    if "icon" in data:
+        update_data["icon"] = data["icon"].strip()
+
+    if "services" in data:
+        update_data["services"] = [
+            service.strip()
+            for service in data["services"]
+            if service.strip()
+        ]
 
     if "status" in data:
-
         update_data["status"] = data["status"]
 
-    if not update_data:
+    old_image = department.get("image", "")
+    new_image_path = ""
 
+    if data.get("image"):
+        new_image_path = save_department_image(data["image"])
+        update_data["image"] = new_image_path
+
+    if not update_data:
         return None
 
-    update_data["updated_at"] = (
-        datetime.now(timezone.utc)
-    )
+    update_data["updated_at"] = datetime.now(timezone.utc)
 
-    return update_department(
-        department_id,
-        update_data
-    )
+    try:
+        updated_department = update_department(
+            department_id,
+            update_data
+        )
+
+        if not updated_department:
+            if new_image_path:
+                delete_department_image(new_image_path)
+
+            return None
+
+        # Delete old managed image only after successful database update.
+        if new_image_path and old_image != new_image_path:
+            delete_department_image(old_image)
+
+        return updated_department
+
+    except Exception:
+        if new_image_path:
+            delete_department_image(new_image_path)
+
+        raise
 
 
-def remove_department(
-    department_id
-):
+def remove_department(department_id):
 
-    return delete_department(
-        department_id
-    )
+    department = get_department_by_id(department_id)
+
+    if not department:
+        return False
+
+    image_path = department.get("image", "")
+
+    deleted = delete_department(department_id)
+
+    if deleted:
+        delete_department_image(image_path)
+
+    return deleted
+
 
 
 
@@ -857,3 +914,212 @@ def generate_report(period="This Month"):
         "doctorReports":
             doctor_reports
     }
+
+
+
+
+from datetime import datetime, timezone
+from django.core.files.storage import default_storage
+
+from .repositories import (
+    create_service,
+    get_all_services,
+    get_service_by_id,
+    get_service_by_title,
+    update_service,
+    delete_service,
+)
+
+
+def create_new_service(data):
+
+    data = data.copy()
+
+    title = data["title"].strip()
+
+    existing = get_service_by_title(title)
+
+    if existing:
+        raise ValueError(
+            "A service with this title already exists."
+        )
+
+    uploaded_image = data.pop("image", None)
+
+    image_path = ""
+
+    if uploaded_image:
+
+        image_path = default_storage.save(
+            f"services/{uploaded_image.name}",
+            uploaded_image
+        )
+
+    now = datetime.now(timezone.utc)
+
+    service_data = {
+        "title": title,
+        "category": data["category"].strip(),
+        "image": image_path,
+        "description": data["description"].strip(),
+        "longDescription": data.get("longDescription", ""),
+        "doctors": data.get("doctors", 0),
+        "patients": data.get("patients", "0"),
+        "features": data.get("features", []),
+        "status": data.get("status", "active"),
+        "featured": data.get("featured", False),
+        "created_at": now,
+        "updated_at": now,
+    }
+
+    try:
+        return create_service(service_data)
+
+    except Exception:
+        if image_path and default_storage.exists(image_path):
+            default_storage.delete(image_path)
+
+        raise
+
+
+def get_services(active_only=False, featured_only=False):
+
+    return get_all_services(
+        active_only=active_only,
+        featured_only=featured_only
+    )
+
+
+def get_service(service_id):
+
+    return get_service_by_id(service_id)
+
+
+def update_existing_service(service_id, data):
+
+    existing = get_service_by_id(service_id)
+
+    if not existing:
+        return None
+
+    data = data.copy()
+
+    update_data = {}
+
+    if "title" in data:
+
+        title = data["title"].strip()
+
+        duplicate = get_service_by_title(title)
+
+        if (
+            duplicate
+            and str(duplicate["_id"]) != str(existing["_id"])
+        ):
+            raise ValueError(
+                "A service with this title already exists."
+            )
+
+        update_data["title"] = title
+
+    if "category" in data:
+        update_data["category"] = data["category"].strip()
+
+    allowed_fields = [
+        "description",
+        "longDescription",
+        "doctors",
+        "patients",
+        "features",
+        "status",
+        "featured",
+    ]
+
+    for field in allowed_fields:
+
+        if field in data:
+
+            value = data[field]
+
+            if isinstance(value, str):
+                value = value.strip()
+
+            update_data[field] = value
+
+    uploaded_image = data.get("image")
+
+    new_image_path = None
+
+    if uploaded_image:
+
+        new_image_path = default_storage.save(
+            f"services/{uploaded_image.name}",
+            uploaded_image
+        )
+
+        update_data["image"] = new_image_path
+
+    if not update_data:
+        return existing
+
+    update_data["updated_at"] = datetime.now(timezone.utc)
+
+    try:
+
+        updated_service = update_service(
+            service_id,
+            update_data
+        )
+
+        if not updated_service:
+
+            if new_image_path:
+                default_storage.delete(new_image_path)
+
+            return None
+
+        # Delete old image only after successful database update.
+        old_image_path = existing.get("image", "")
+
+        if (
+            new_image_path
+            and old_image_path
+            and old_image_path.startswith("services/")
+            and default_storage.exists(old_image_path)
+        ):
+            default_storage.delete(old_image_path)
+
+        return updated_service
+
+    except Exception:
+
+        if (
+            new_image_path
+            and default_storage.exists(new_image_path)
+        ):
+            default_storage.delete(new_image_path)
+
+        raise
+
+
+def remove_service(service_id):
+
+    existing = get_service_by_id(service_id)
+
+    if not existing:
+        return False
+
+    deleted = delete_service(service_id)
+
+    if deleted:
+
+        image_path = existing.get("image", "")
+
+        if (
+            image_path
+            and image_path.startswith("services/")
+            and default_storage.exists(image_path)
+        ):
+            default_storage.delete(image_path)
+
+    return deleted

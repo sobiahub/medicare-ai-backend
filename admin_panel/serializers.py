@@ -3,34 +3,37 @@ from rest_framework import serializers
 
 class DoctorCreateSerializer(serializers.Serializer):
 
-    first_name = serializers.CharField(
-        max_length=50
-    )
-
-    last_name = serializers.CharField(
-        max_length=50
-    )
-
+    first_name = serializers.CharField(max_length=50)
+    last_name = serializers.CharField(max_length=50)
     email = serializers.EmailField()
+    phone = serializers.CharField(max_length=20)
+    password = serializers.CharField(write_only=True, min_length=8)
 
-    phone = serializers.CharField(
-        max_length=20
+    department = serializers.CharField(max_length=100)
+    specialization = serializers.CharField(max_length=100)
+    experience = serializers.IntegerField(min_value=0)
+
+    qualification = serializers.CharField(
+        max_length=150
     )
 
-    password = serializers.CharField(
-        write_only=True,
-        min_length=8
+    profile_image = serializers.ImageField(
+        required=False,
+        allow_null=True
     )
 
-    department = serializers.CharField(
-        max_length=100
+    about = serializers.CharField(
+        required=False,
+        allow_blank=True
     )
 
-    specialization = serializers.CharField(
-        max_length=100
+    languages = serializers.ListField(
+        child=serializers.CharField(max_length=50),
+        required=False,
+        allow_empty=True
     )
 
-    experience = serializers.IntegerField(
+    consultation_fee = serializers.IntegerField(
         min_value=0
     )
 
@@ -51,6 +54,19 @@ class DoctorCreateSerializer(serializers.Serializer):
 
     def validate_specialization(self, value):
         return value.strip()
+
+    def validate_qualification(self, value):
+        return value.strip()
+
+    def validate_about(self, value):
+        return value.strip()
+
+    def validate_languages(self, value):
+        return list(dict.fromkeys(
+            language.strip()
+            for language in value
+            if language.strip()
+        ))
 
 
 class DoctorUpdateSerializer(serializers.Serializer):
@@ -89,11 +105,34 @@ class DoctorUpdateSerializer(serializers.Serializer):
         required=False
     )
 
+    qualification = serializers.CharField(
+        max_length=150,
+        required=False
+    )
+
+    profile_image = serializers.ImageField(
+        required=False,
+        allow_null=True
+    )
+
+    about = serializers.CharField(
+        required=False,
+        allow_blank=True
+    )
+
+    languages = serializers.ListField(
+        child=serializers.CharField(max_length=50),
+        required=False,
+        allow_empty=True
+    )
+
+    consultation_fee = serializers.IntegerField(
+        min_value=0,
+        required=False
+    )
+
     status = serializers.ChoiceField(
-        choices=[
-            "active",
-            "inactive"
-        ],
+        choices=["active", "inactive"],
         required=False
     )
 
@@ -115,7 +154,18 @@ class DoctorUpdateSerializer(serializers.Serializer):
     def validate_specialization(self, value):
         return value.strip()
 
+    def validate_qualification(self, value):
+        return value.strip()
 
+    def validate_about(self, value):
+        return value.strip()
+
+    def validate_languages(self, value):
+        return list(dict.fromkeys(
+            language.strip()
+            for language in value
+            if language.strip()
+        ))
 
 
 # PATIENT SERIALIZERS
@@ -253,11 +303,38 @@ class AppointmentUpdateSerializer(serializers.Serializer):
 
 
 # DEPARTMENT SERIALIZERS
-class DepartmentCreateSerializer(serializers.Serializer):
 
-    name = serializers.CharField(
-        max_length=100
-    )
+class DepartmentImageValidationMixin:
+
+    def validate_image(self, image):
+        if image is None:
+            return image
+
+        allowed_types = [
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+        ]
+
+        if image.content_type not in allowed_types:
+            raise serializers.ValidationError(
+                "Only JPG, PNG and WEBP images are allowed."
+            )
+
+        if image.size > 5 * 1024 * 1024:
+            raise serializers.ValidationError(
+                "Image size cannot exceed 5 MB."
+            )
+
+        return image
+
+
+class DepartmentCreateSerializer(
+    DepartmentImageValidationMixin,
+    serializers.Serializer
+):
+
+    name = serializers.CharField(max_length=100)
 
     description = serializers.CharField(
         max_length=500,
@@ -265,21 +342,48 @@ class DepartmentCreateSerializer(serializers.Serializer):
         allow_blank=True
     )
 
+    image = serializers.ImageField(
+        required=False,
+        allow_null=True
+    )
+
+    icon = serializers.CharField(
+        max_length=100,
+        required=False,
+        allow_blank=True
+    )
+
+    services = serializers.ListField(
+        child=serializers.CharField(max_length=150),
+        required=False,
+        default=list,
+        allow_empty=True
+    )
+
     status = serializers.ChoiceField(
-        choices=[
-            "active",
-            "inactive"
-        ],
+        choices=["active", "inactive"],
         required=False,
         default="active"
     )
 
-    def validate_name(self, value):
+    available = serializers.BooleanField(required=False)
 
+    def validate_name(self, value):
         return value.strip()
 
+    def validate(self, attrs):
+        if "available" in attrs and "status" not in attrs:
+            attrs["status"] = (
+                "active" if attrs["available"] else "inactive"
+            )
 
-class DepartmentUpdateSerializer(serializers.Serializer):
+        return attrs
+
+
+class DepartmentUpdateSerializer(
+    DepartmentImageValidationMixin,
+    serializers.Serializer
+):
 
     name = serializers.CharField(
         max_length=100,
@@ -292,18 +396,40 @@ class DepartmentUpdateSerializer(serializers.Serializer):
         allow_blank=True
     )
 
+    image = serializers.ImageField(
+        required=False,
+        allow_null=True
+    )
+
+    icon = serializers.CharField(
+        max_length=100,
+        required=False,
+        allow_blank=True
+    )
+
+    services = serializers.ListField(
+        child=serializers.CharField(max_length=150),
+        required=False,
+        allow_empty=True
+    )
+
     status = serializers.ChoiceField(
-        choices=[
-            "active",
-            "inactive"
-        ],
+        choices=["active", "inactive"],
         required=False
     )
 
-    def validate_name(self, value):
+    available = serializers.BooleanField(required=False)
 
+    def validate_name(self, value):
         return value.strip()
 
+    def validate(self, attrs):
+        if "available" in attrs and "status" not in attrs:
+            attrs["status"] = (
+                "active" if attrs["available"] else "inactive"
+            )
+
+        return attrs
 
 
 
@@ -474,3 +600,165 @@ class ReportSerializer(serializers.Serializer):
         ],
         default="This Month"
     )
+
+
+
+
+from rest_framework import serializers
+
+
+class ServiceCreateSerializer(serializers.Serializer):
+
+    title = serializers.CharField(max_length=150)
+
+    category = serializers.CharField(max_length=100)
+
+    image = serializers.ImageField(
+        required=False,
+        allow_null=True
+    )
+
+    description = serializers.CharField()
+
+    longDescription = serializers.CharField(
+        required=False,
+        allow_blank=True
+    )
+
+    doctors = serializers.IntegerField(
+        required=False,
+        min_value=0,
+        default=0
+    )
+
+    patients = serializers.CharField(
+        required=False,
+        allow_blank=True,
+        default="0"
+    )
+
+    features = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+        default=list
+    )
+
+    status = serializers.ChoiceField(
+        choices=["active", "inactive"],
+        required=False,
+        default="active"
+    )
+
+    available = serializers.BooleanField(required=False)
+
+    featured = serializers.BooleanField(
+        required=False,
+        default=False
+    )
+
+    def validate_title(self, value):
+        value = value.strip()
+
+        if not value:
+            raise serializers.ValidationError(
+                "Service title is required."
+            )
+
+        return value
+
+    def validate_category(self, value):
+        value = value.strip()
+
+        if not value:
+            raise serializers.ValidationError(
+                "Category is required."
+            )
+
+        return value
+
+    def validate(self, attrs):
+
+        if "available" in attrs:
+            attrs["status"] = (
+                "active" if attrs.pop("available") else "inactive"
+            )
+
+        return attrs
+
+
+class ServiceUpdateSerializer(serializers.Serializer):
+
+    title = serializers.CharField(
+        max_length=150,
+        required=False
+    )
+
+    category = serializers.CharField(
+        max_length=100,
+        required=False
+    )
+
+    image = serializers.ImageField(
+        required=False,
+        allow_null=True
+    )
+
+    description = serializers.CharField(required=False)
+
+    longDescription = serializers.CharField(
+        required=False,
+        allow_blank=True
+    )
+
+    doctors = serializers.IntegerField(
+        required=False,
+        min_value=0
+    )
+
+    patients = serializers.CharField(
+        required=False,
+        allow_blank=True
+    )
+
+    features = serializers.ListField(
+        child=serializers.CharField(),
+        required=False
+    )
+
+    status = serializers.ChoiceField(
+        choices=["active", "inactive"],
+        required=False
+    )
+
+    available = serializers.BooleanField(required=False)
+
+    featured = serializers.BooleanField(required=False)
+
+    def validate_title(self, value):
+        value = value.strip()
+
+        if not value:
+            raise serializers.ValidationError(
+                "Service title cannot be empty."
+            )
+
+        return value
+
+    def validate_category(self, value):
+        value = value.strip()
+
+        if not value:
+            raise serializers.ValidationError(
+                "Category cannot be empty."
+            )
+
+        return value
+
+    def validate(self, attrs):
+
+        if "available" in attrs:
+            attrs["status"] = (
+                "active" if attrs.pop("available") else "inactive"
+            )
+
+        return attrs
